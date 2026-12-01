@@ -3,16 +3,16 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/engines-Ollama%20%C2%B7%20vLLM%20%C2%B7%20SGLang%20%C2%B7%20TRT--LLM-22c55e?style=flat" alt="Engines: Ollama, vLLM, SGLang, TRT-LLM">
-  <img src="https://img.shields.io/badge/deps-zero-22c55e?style=flat" alt="Zero runtime dependencies">
+  <img src="https://img.shields.io/badge/engines-Ollama%20%C2%B7%20vLLM%20%C2%B7%20SGLang%20%C2%B7%20TRT--LLM-16a34a?style=flat&labelColor=132a1c" alt="Engines: Ollama, vLLM, SGLang, TRT-LLM">
+  <img src="https://img.shields.io/badge/deps-zero-22c55e?style=flat&labelColor=132a1c" alt="Zero runtime dependencies">
   <br>
-  <img src="https://img.shields.io/badge/python-3.10%2B-3776AB?style=flat&logo=python&logoColor=white" alt="Python 3.10+">
-  <img src="https://img.shields.io/badge/license-Apache%202.0-3b82f6?style=flat" alt="License: Apache-2.0">
-  <img src="https://img.shields.io/badge/v0.1.0-334155?style=flat" alt="Version 0.1.0">
+  <img src="https://img.shields.io/badge/python-3.10%2B-2e7d32?style=flat&logo=python&logoColor=b7f7c4&labelColor=132a1c" alt="Python 3.10+">
+  <img src="https://img.shields.io/badge/license-Apache%202.0-15803d?style=flat&labelColor=132a1c" alt="License: Apache-2.0">
+  <img src="https://img.shields.io/badge/v0.1.0-1e3a29?style=flat" alt="Version 0.1.0">
   <br>
-  <img src="https://img.shields.io/badge/Linux-facc15?style=flat&logo=linux&logoColor=black" alt="Linux">
-  <img src="https://img.shields.io/badge/macOS-111111?style=flat&logo=apple&logoColor=white" alt="macOS">
-  <img src="https://img.shields.io/badge/Windows%20(WSL)-0078d4?style=flat&logo=windows&logoColor=white" alt="Windows (WSL)">
+  <img src="https://img.shields.io/badge/Linux-4d7c0f?style=flat&logo=linux&logoColor=white" alt="Linux">
+  <img src="https://img.shields.io/badge/macOS-143322?style=flat&logo=apple&logoColor=b7f7c4" alt="macOS">
+  <img src="https://img.shields.io/badge/Windows%20(WSL)-047857?style=flat&logo=windows&logoColor=white" alt="Windows (WSL)">
 </p>
 
 <h3 align="center">

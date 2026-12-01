@@ -1,21 +1,87 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1136 218" width="1136" height="218" role="img" aria-label="OPENKESTREL">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 230" width="1160" height="230" role="img" aria-label="OPENKESTREL">
   <defs>
+    <clipPath id="card-clip">
+      <rect x="0.5" y="0.5" width="1159" height="229" rx="22"/>
+    </clipPath>
+    <linearGradient id="forest-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#06140d"/>
+      <stop offset="55%" stop-color="#0b1f14"/>
+      <stop offset="100%" stop-color="#102c1c"/>
+    </linearGradient>
+    <radialGradient id="canopy-glow" cx="50%" cy="38%" r="58%">
+      <stop offset="0%" stop-color="#22c55e" stop-opacity="0.17"/>
+      <stop offset="65%" stop-color="#15803d" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#06140d" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="leaf-fill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#bbf7d0"/>
+      <stop offset="52%" stop-color="#6ee79b"/>
+      <stop offset="100%" stop-color="#34c76e"/>
+    </linearGradient>
     <g id="wordmark" fill-rule="evenodd">
-    <path d="M122,48 L122,59 L133,59 L133,147 L122,147 L122,158 L67,158 L67,147 L56,147 L56,59 L67,59 L67,48 Z M78,70 L78,136 L111,136 L111,70 Z"/>
-    <path d="M221,48 L221,59 L232,59 L232,103 L221,103 L221,114 L177,114 L177,158 L155,158 L155,48 Z M210,92 L210,70 L177,70 L177,92 Z"/>
-    <path d="M320,48 L320,70 L276,70 L276,92 L309,92 L309,114 L276,114 L276,136 L320,136 L320,158 L254,158 L254,48 Z"/>
-    <path d="M375,92 L364,92 L364,158 L342,158 L342,48 L364,48 L364,59 L375,59 L375,70 L386,70 L386,92 L397,92 L397,48 L419,48 L419,158 L397,158 L397,136 L386,136 L386,114 L375,114 Z"/>
-    <path d="M485,92 L485,114 L496,114 L496,125 L507,125 L507,136 L518,136 L518,158 L496,158 L496,136 L485,136 L485,125 L474,125 L474,114 L463,114 L463,158 L441,158 L441,48 L463,48 L463,92 L474,92 L474,81 L485,81 L485,70 L496,70 L496,48 L518,48 L518,70 L507,70 L507,81 L496,81 L496,92 Z"/>
-    <path d="M606,48 L606,70 L562,70 L562,92 L595,92 L595,114 L562,114 L562,136 L606,136 L606,158 L540,158 L540,48 Z"/>
-    <path d="M705,48 L705,70 L650,70 L650,92 L694,92 L694,103 L705,103 L705,147 L694,147 L694,158 L628,158 L628,136 L683,136 L683,114 L639,114 L639,103 L628,103 L628,59 L639,59 L639,48 Z"/>
-    <path d="M793,48 L793,70 L771,70 L771,158 L749,158 L749,70 L727,70 L727,48 Z"/>
-    <path d="M881,48 L881,59 L892,59 L892,103 L881,103 L881,125 L892,125 L892,158 L870,158 L870,125 L859,125 L859,114 L837,114 L837,158 L815,158 L815,48 Z M870,92 L870,70 L837,70 L837,92 Z"/>
-    <path d="M980,48 L980,70 L936,70 L936,92 L969,92 L969,114 L936,114 L936,136 L980,136 L980,158 L914,158 L914,48 Z"/>
-    <path d="M1002,158 L1002,48 L1024,48 L1024,136 L1068,136 L1068,158 Z"/>
+    <path d="M134,54 L134,65 L145,65 L145,153 L134,153 L134,164 L79,164 L79,153 L68,153 L68,65 L79,65 L79,54 Z M90,76 L90,142 L123,142 L123,76 Z"/>
+    <path d="M233,54 L233,65 L244,65 L244,109 L233,109 L233,120 L189,120 L189,164 L167,164 L167,54 Z M222,98 L222,76 L189,76 L189,98 Z"/>
+    <path d="M332,54 L332,76 L288,76 L288,98 L321,98 L321,120 L288,120 L288,142 L332,142 L332,164 L266,164 L266,54 Z"/>
+    <path d="M387,98 L376,98 L376,164 L354,164 L354,54 L376,54 L376,65 L387,65 L387,76 L398,76 L398,98 L409,98 L409,54 L431,54 L431,164 L409,164 L409,142 L398,142 L398,120 L387,120 Z"/>
+    <path d="M497,98 L497,120 L508,120 L508,131 L519,131 L519,142 L530,142 L530,164 L508,164 L508,142 L497,142 L497,131 L486,131 L486,120 L475,120 L475,164 L453,164 L453,54 L475,54 L475,98 L486,98 L486,87 L497,87 L497,76 L508,76 L508,54 L530,54 L530,76 L519,76 L519,87 L508,87 L508,98 Z"/>
+    <path d="M618,54 L618,76 L574,76 L574,98 L607,98 L607,120 L574,120 L574,142 L618,142 L618,164 L552,164 L552,54 Z"/>
+    <path d="M717,54 L717,76 L662,76 L662,98 L706,98 L706,109 L717,109 L717,153 L706,153 L706,164 L640,164 L640,142 L695,142 L695,120 L651,120 L651,109 L640,109 L640,65 L651,65 L651,54 Z"/>
+    <path d="M805,54 L805,76 L783,76 L783,164 L761,164 L761,76 L739,76 L739,54 Z"/>
+    <path d="M893,54 L893,65 L904,65 L904,109 L893,109 L893,131 L904,131 L904,164 L882,164 L882,131 L871,131 L871,120 L849,120 L849,164 L827,164 L827,54 Z M882,98 L882,76 L849,76 L849,98 Z"/>
+    <path d="M992,54 L992,76 L948,76 L948,98 L981,98 L981,120 L948,120 L948,142 L992,142 L992,164 L926,164 L926,54 Z"/>
+    <path d="M1014,164 L1014,54 L1036,54 L1036,142 L1080,142 L1080,164 Z"/>
     </g>
   </defs>
-  <rect x="0.5" y="0.5" width="1135" height="217" rx="22" fill="#080c12" stroke="#1e293b" stroke-width="1"/>
-  <use href="#wordmark" transform="translate(12, 12)" fill="none" stroke="#56b8f5" stroke-width="1.6" stroke-linejoin="miter" opacity="0.55"/>
-  <use href="#wordmark" transform="translate(6, 6)" fill="none" stroke="#82d4ff" stroke-width="1.8" stroke-linejoin="miter" opacity="0.88"/>
-  <use href="#wordmark" fill="#82d4ff"/>
+
+  <g clip-path="url(#card-clip)">
+    <!-- Deep forest canopy backdrop -->
+    <rect width="1160" height="230" fill="url(#forest-bg)"/>
+    <rect width="1160" height="230" fill="url(#canopy-glow)"/>
+
+    <!-- Rolling misty forest ridges -->
+    <path d="M0,230 L0,184 Q260,138 540,176 T1160,168 L1160,230 Z" fill="#0d2618" opacity="0.88"/>
+    <path d="M0,230 L0,202 Q310,168 640,198 T1160,192 L1160,230 Z" fill="#133822" opacity="0.78"/>
+
+    <!-- Tiered evergreen pine silhouettes at corners -->
+    <g fill="#17462a" opacity="0.75">
+      <polygon points="38,164 29,194 47,194"/><polygon points="38,183 24,212 52,212"/><polygon points="38,201 18,230 58,230"/>
+      <polygon points="66,184 59,205 73,205"/><polygon points="66,197 56,218 76,218"/><polygon points="66,210 51,230 81,230"/>
+      <polygon points="1088,180 1081,202 1095,202"/><polygon points="1088,194 1077,216 1099,216"/><polygon points="1088,208 1072,230 1104,230"/>
+      <polygon points="1120,158 1110,190 1130,190"/><polygon points="1120,179 1105,210 1135,210"/><polygon points="1120,199 1098,230 1142,230"/>
+    </g>
+
+    <!-- Delicate fern / leaf sprigs branching from top corners -->
+    <g opacity="0.52">
+      <path d="M-4,-2 Q26,20 58,42" fill="none" stroke="#2d7a4a" stroke-width="2" stroke-linecap="round"/>
+      <path d="M10,12 C28,4 48,8 56,22 C38,28 20,24 10,12 Z" fill="#22663c"/>
+      <path d="M26,24 C42,18 60,22 68,36 C50,40 34,36 26,24 Z" fill="#1d5b35"/>
+      <path d="M4,28 C18,24 34,30 38,44 C22,46 10,40 4,28 Z" fill="#1d5b35"/>
+    </g>
+    <g opacity="0.52" transform="translate(1160, 0) scale(-1, 1)">
+      <path d="M-4,-2 Q26,20 58,42" fill="none" stroke="#2d7a4a" stroke-width="2" stroke-linecap="round"/>
+      <path d="M10,12 C28,4 48,8 56,22 C38,28 20,24 10,12 Z" fill="#22663c"/>
+      <path d="M26,24 C42,18 60,22 68,36 C50,40 34,36 26,24 Z" fill="#1d5b35"/>
+      <path d="M4,28 C18,24 34,30 38,44 C22,46 10,40 4,28 Z" fill="#1d5b35"/>
+    </g>
+
+    <!-- Gliding kestrel silhouette -->
+    <path d="M1014,29 C1026,17 1038,17 1046,25 C1054,17 1066,17 1078,29 C1064,23 1055,25 1048,30 L1046,36 L1044,30 C1037,25 1028,23 1014,29 Z" fill="#86efac" opacity="0.52"/>
+
+    <!-- Soft firefly / sunlit pollen motes -->
+    <g fill="#d9f99d">
+      <circle cx="118" cy="34" r="2.1" opacity="0.55"/>
+      <circle cx="310" cy="24" r="1.5" opacity="0.40"/>
+      <circle cx="592" cy="28" r="1.9" opacity="0.45"/>
+      <circle cx="860" cy="26" r="1.7" opacity="0.42"/>
+      <circle cx="982" cy="198" r="1.9" opacity="0.45"/>
+      <circle cx="186" cy="202" r="1.6" opacity="0.38"/>
+    </g>
+
+    <!-- Layered OPENKESTREL wordmark -->
+    <use href="#wordmark" transform="translate(12, 12)" fill="none" stroke="#16a34a" stroke-width="1.7" stroke-linejoin="miter" opacity="0.65"/>
+    <use href="#wordmark" transform="translate(6, 6)" fill="none" stroke="#4ade80" stroke-width="1.9" stroke-linejoin="miter" opacity="0.90"/>
+    <use href="#wordmark" fill="url(#leaf-fill)"/>
+  </g>
+
+  <rect x="0.5" y="0.5" width="1159" height="229" rx="22" fill="none" stroke="#225438" stroke-width="1.2"/>
 </svg>
