@@ -1,0 +1,388 @@
+"""Command-line interface for OpenKestrel (`kestrel` / `openkestrel`)."""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any, Sequence
+
+from openkestrel import __version__
+from openkestrel.licensing import (
+    inspect_token_unverified,
+    license_path,
+    machine_id,
+    read_stored_token,
+    remove_token,
+    save_token,
+    validate_token_syntax,
+)
+from openkestrel.llm.adapters import SUPPORTED_ENGINES
+from openkestrel.llm.core import Plan, digest_json
+from openkestrel.llm.harm_test import (
+    PUBLIC_CERT_FAMILIES,
+    certify_swap_control,
+    thresholds,
+)
+from openkestrel.llm.optimize import build_optimization_plan, export_serving_recipe
+from openkestrel.plugins import (
+    LicenseRequiredError,
+    discover_plugins,
+    get_frontier_plugin,
+)
+
+
+def _emit(payload: dict[str, Any], as_json: bool, lines: Sequence[str] = ()) -> None:
+    if as_json:
+        print(json.dumps(payload, indent=2, sort_keys=True))
+    else:
+        for line in lines:
+            print(line)
+
+
+def _cmd_status(args: argparse.Namespace) -> int:
+    mid = machine_id()
+    plugins = discover_plugins()
+    plugin_dicts = [p.status().to_dict() for p in plugins]
+    tok, src = read_stored_token()
+    payload = {
+        "openkestrel_version": __version__,
+        "machine_id": mid,
+        "supported_engines": list(SUPPORTED_ENGINES),
+        "license_source": src,
+        "token_present": tok is not None,
+        "plugins": plugin_dicts,
+    }
+    lines = [
+        f"OpenKestrel v{__version__}",
+        f"Machine ID: {mid}",
+        f"Engines:    {', '.join(SUPPORTED_ENGINES)}",
+        f"License:    {'present (' + src + ')' if tok else 'none'}",
+        f"Plugins:    {len(plugin_dicts)} installed",
+    ]
+    for pd in plugin_dicts:
+        state = f"licensed ({pd['tier']}, features={','.join(pd['features'])})" if pd["licensed"] else f"unlicensed ({pd['error']})"
+        lines.append(f"  - {pd['name']} v{pd['version']}: {state}")
+    _emit(payload, args.json, lines)
+    return 0
+
+
+def _cmd_plugins(args: argparse.Namespace) -> int:
+    plugins = discover_plugins()
+    items = [p.status().to_dict() for p in plugins]
+    payload = {"plugins": items}
+    if not items:
+        lines = ["No OpenKestrel plugins installed."]
+    else:
+        lines = []
+        for pd in items:
+            state = f"licensed ({pd['tier']})" if pd["licensed"] else f"unlicensed: {pd['error']}"
+            lines.append(f"{pd['name']} v{pd['version']} — {state}")
+    _emit(payload, args.json, lines)
+    return 0
+
+
+def _cmd_login(args: argparse.Namespace) -> int:
+    token = args.token
+    if args.stdin:
+        token = sys.stdin.read().strip()
+    if not token:
+        print("Error: provide a license token argument or --stdin.", file=sys.stderr)
+        return 2
+    try:
+        tok = validate_token_syntax(token)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
+    plugin = get_frontier_plugin()
+    verified_status: dict[str, Any] | None = None
+    if plugin is not None:
+        st = plugin.verify_token(tok)
+        verified_status = st.to_dict()
+        if not st.licensed:
+            print(f"Error: license verification failed: {st.error}", file=sys.stderr)
+            return 1
+
+    try:
+        dest = save_token(tok)
+    except (OSError, PermissionError, ValueError) as exc:
+        print(f"Error: failed to save license: {exc}", file=sys.stderr)
+        return 1
+
+    payload = {
+        "saved": True,
+        "path": str(dest),
+        "verified": verified_status is not None and bool(verified_status.get("licensed")),
+        "plugin_status": verified_status,
+    }
+    if verified_status is not None:
+        lines = [
+            f"License verified and saved to {dest} (mode 0600).",
+            f"  Plugin:   {verified_status['name']} v{verified_status['version']}",
+            f"  Subject:  {verified_status['sub']}",
+            f"  Tier:     {verified_status['tier']}",
+            f"  Features: {', '.join(verified_status['features'])}",
+        ]
+    else:
+        lines = [
+            f"License token saved to {dest} (mode 0600).",
+            "Note: no frontier plugin is installed yet; token will be verified by the plugin when installed.",
+        ]
+    _emit(payload, args.json, lines)
+    return 0
+
+
+def _cmd_logout(args: argparse.Namespace) -> int:
+    try:
+        removed = remove_token()
+    except PermissionError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    payload = {"removed": removed, "path": str(license_path())}
+    lines = [f"Removed license file {license_path()}." if removed else "No stored license file to remove."]
+    _emit(payload, args.json, lines)
+    return 0
+
+
+def _cmd_license(args: argparse.Namespace) -> int:
+    mid = machine_id()
+    tok, src = read_stored_token()
+    unverified: dict[str, Any] | None = None
+    if tok:
+        try:
+            unverified = inspect_token_unverified(tok)
+        except Exception:
+            unverified = {"error": "malformed token"}
+
+    plugin = get_frontier_plugin()
+    plugin_st = plugin.status().to_dict() if plugin is not None else None
+
+    payload = {
+        "machine_id": mid,
+        "source": src,
+        "token_present": tok is not None,
+        "unverified_claims": unverified,
+        "plugin_verified": plugin_st,
+    }
+    lines = [
+        f"Machine ID: {mid}",
+        f"Source:     {src}",
+    ]
+    if plugin_st is not None:
+        if plugin_st["licensed"]:
+            lines.append(
+                f"Verified:   YES ({plugin_st['name']} — tier={plugin_st['tier']}, "
+                f"sub={plugin_st['sub']}, features={','.join(plugin_st['features'])})"
+            )
+        else:
+            lines.append(f"Verified:   NO ({plugin_st['error']})")
+    else:
+        lines.append("Verified:   n/a (no frontier plugin installed)")
+    _emit(payload, args.json, lines)
+    return 0
+
+
+def _cmd_optimize(args: argparse.Namespace) -> int:
+    plugin = None if args.no_frontier else get_frontier_plugin()
+
+    if args.plan_json:
+        try:
+            raw = json.loads(Path(args.plan_json).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f"Error reading --plan-json: {exc}", file=sys.stderr)
+            return 2
+        if not isinstance(raw, dict):
+            print("Error: --plan-json must contain a JSON object.", file=sys.stderr)
+            return 2
+        engine = str(raw.get("engine", args.engine))
+        artifact = str(raw.get("artifact", args.model))
+        settings = raw.get("settings", {})
+        if not isinstance(settings, dict):
+            print("Error: plan.settings must be a JSON object.", file=sys.stderr)
+            return 2
+        plan = Plan(
+            engine=engine,
+            artifact=artifact,
+            artifact_id=str(raw.get("artifact_id") or digest_json({"model": artifact})[:16]),
+            settings=settings,
+            baseline=bool(raw.get("baseline", False)),
+            label=str(raw.get("label", "custom")),
+        )
+        try:
+            recipe = export_serving_recipe(plan, plugin=plugin)
+        except (LicenseRequiredError, ValueError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+        _emit(recipe, args.json, [
+            f"Exported serving recipe for {recipe['label']} (tier={recipe.get('tier', 'unknown')}):",
+            f"  args: {' '.join(recipe.get('args', []))}",
+        ])
+        return 0
+
+    try:
+        result = build_optimization_plan(
+            args.model,
+            engine=args.engine,
+            context_length=args.context,
+            prompt_tokens=args.prompt_tokens,
+            include_int4=args.int4,
+            include_mtp=args.mtp,
+            public_drafter=args.drafter,
+            use_frontier=not args.no_frontier,
+            plugin=plugin,
+        )
+    except (LicenseRequiredError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    if args.export_recipe:
+        match = None
+        for p in result["plans"]:
+            if p["label"] == args.export_recipe or p["id"] == args.export_recipe:
+                match = p
+                break
+        if match is None:
+            print(f"Error: plan {args.export_recipe!r} not found in candidate list.", file=sys.stderr)
+            return 2
+        plan = Plan(
+            engine=match["engine"],
+            artifact=args.model,
+            artifact_id=digest_json({"model": args.model})[:16],
+            settings=match["settings"],
+            baseline=match["baseline"],
+            label=match["label"],
+        )
+        try:
+            recipe = export_serving_recipe(plan, plugin=plugin)
+        except (LicenseRequiredError, ValueError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+        _emit(recipe, args.json, [
+            f"Serving recipe for {recipe['label']} (tier={recipe.get('tier', 'unknown')}):",
+            f"  args: {' '.join(recipe.get('args', []))}",
+        ])
+        return 0
+
+    lines = [
+        f"OpenKestrel plan for {result['model']} (engine={result['engine']}, ctx={result['context_length']}, prompt={result['prompt_tokens']}):",
+    ]
+    for p in result["plans"]:
+        tag = "frontier" if p["frontier"] else ("baseline" if p["baseline"] else "open")
+        lines.append(f"  - [{tag}] {p['label']} ({p['id']})")
+    if result["frontier_hint"]:
+        lines.append(f"Hint: {result['frontier_hint']['message']}")
+    _emit(result, args.json, lines)
+    return 0
+
+
+def _cmd_certify(args: argparse.Namespace) -> int:
+    if args.outcomes_json:
+        try:
+            data = json.loads(Path(args.outcomes_json).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f"Error reading --outcomes-json: {exc}", file=sys.stderr)
+            return 2
+        try:
+            res = certify_swap_control(
+                data["baseline_pass"],
+                data["candidate_pass"],
+                family=args.family,
+                n=args.n,
+                alpha=args.alpha,
+                delta=args.delta,
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+        d = res.to_dict()
+        verdict_str = "CERTIFIED" if res.certified is True else ("REJECTED" if res.certified is False else "INCONCLUSIVE")
+        _emit(d, args.json, [
+            f"Swap-control certification ({res.family}): {verdict_str}",
+            f"  Evaluated: {res.n_evaluated}/{res.n_planned}, harms={res.harms}, looks={list(res.looks)}, cuts={list(res.cuts)}",
+        ])
+        return 0 if res.certified is True else 1
+
+    at = (args.n // 2, args.n) if args.n >= 2 else (args.n,)
+    try:
+        cuts = thresholds(at, args.n, alpha=args.alpha, delta=args.delta)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    payload = {
+        "family": args.family,
+        "family_info": PUBLIC_CERT_FAMILIES[args.family],
+        "n": args.n,
+        "alpha": args.alpha,
+        "delta": args.delta,
+        "looks": list(at),
+        "cuts": cuts,
+    }
+    _emit(payload, args.json, [
+        f"Sequential harm-test thresholds ({args.family}): n={args.n}, alpha={args.alpha}, delta={args.delta}",
+        f"  looks={list(at)}, max_harms_cuts={cuts}",
+    ])
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="kestrel", description="OpenKestrel LLM serving optimizer & certifier")
+    ap.add_argument("--version", action="version", version=f"openkestrel {__version__}")
+    sub = ap.add_subparsers(dest="command", required=True)
+
+    p_st = sub.add_parser("status", help="Show OpenKestrel, machine ID, and plugin status")
+    p_st.add_argument("--json", action="store_true")
+    p_st.set_defaults(func=_cmd_status)
+
+    p_pl = sub.add_parser("plugins", help="List installed OpenKestrel plugins")
+    p_pl.add_argument("--json", action="store_true")
+    p_pl.set_defaults(func=_cmd_plugins)
+
+    p_li = sub.add_parser("login", help="Install a Kestrel Frontier license token")
+    p_li.add_argument("token", nargs="?", default="")
+    p_li.add_argument("--stdin", action="store_true", help="Read token from stdin")
+    p_li.add_argument("--json", action="store_true")
+    p_li.set_defaults(func=_cmd_login)
+
+    p_lo = sub.add_parser("logout", help="Remove stored license token")
+    p_lo.add_argument("--json", action="store_true")
+    p_lo.set_defaults(func=_cmd_logout)
+
+    p_lic = sub.add_parser("license", help="Inspect machine ID and license status")
+    p_lic.add_argument("--json", action="store_true")
+    p_lic.set_defaults(func=_cmd_license)
+
+    p_opt = sub.add_parser("optimize", help="Generate optimization plans or export serving recipes")
+    p_opt.add_argument("--model", required=True, help="Model ID or local artifact path")
+    p_opt.add_argument("--engine", choices=SUPPORTED_ENGINES, default="vllm")
+    p_opt.add_argument("--context", type=int, default=8192)
+    p_opt.add_argument("--prompt-tokens", type=int, default=2048)
+    p_opt.add_argument("--int4", action="store_true")
+    p_opt.add_argument("--mtp", action="store_true")
+    p_opt.add_argument("--drafter", default=None)
+    p_opt.add_argument("--no-frontier", action="store_true")
+    p_opt.add_argument("--export-recipe", default=None, help="Export serving recipe for a candidate label/id")
+    p_opt.add_argument("--plan-json", default=None, help="Export serving recipe from a custom plan JSON file")
+    p_opt.add_argument("--json", action="store_true")
+    p_opt.set_defaults(func=_cmd_optimize)
+
+    p_cert = sub.add_parser("certify", help="Run exact sequential swap-control harm-rate certification")
+    p_cert.add_argument("--family", choices=sorted(PUBLIC_CERT_FAMILIES), default="grasshopper")
+    p_cert.add_argument("--n", type=int, default=40)
+    p_cert.add_argument("--alpha", type=float, default=0.05)
+    p_cert.add_argument("--delta", type=float, default=0.05)
+    p_cert.add_argument("--outcomes-json", default=None)
+    p_cert.add_argument("--json", action="store_true")
+    p_cert.set_defaults(func=_cmd_certify)
+
+    return ap
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

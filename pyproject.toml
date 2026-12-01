@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "openkestrel"
+version = "0.1.0"
+description = "Open-source LLM serving optimizer and statistical swap-control certification toolkit"
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+kestrel = "openkestrel.cli:main"
+openkestrel = "openkestrel.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
