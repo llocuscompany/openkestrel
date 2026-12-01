@@ -56,7 +56,7 @@ def _cmd_status(args: argparse.Namespace) -> int:
         "plugins": plugin_dicts,
     }
     lines = [
-        f"OpenKestrel v{__version__}",
+        f"Kestrel v{__version__} (openkestrel)",
         f"Machine ID: {mid}",
         f"Engines:    {', '.join(SUPPORTED_ENGINES)}",
         f"License:    {'present (' + src + ')' if tok else 'none'}",
@@ -376,7 +376,7 @@ def _cmd_llm_certificate(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog="kestrel", description="OpenKestrel LLM serving optimizer & certifier")
+    ap = argparse.ArgumentParser(prog="kestrel", description="Kestrel by llocus — AI optimization lab serving tuner & accuracy certifier")
     ap.add_argument("--version", action="version", version=f"openkestrel {__version__}")
     sub = ap.add_subparsers(dest="command", required=True)
 
@@ -427,7 +427,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_asap = sub.add_parser(
         "asap",
-        help="Auto-benchmark public serving settings on local Ollama or GPU server and certify accuracy",
+        help="Auto-benchmark serving settings (and licensed Kestrel Frontier kernels) and certify accuracy",
     )
     p_asap.add_argument("model", nargs="?", default=None, help="Ollama model name or local model folder")
     p_asap.add_argument(
@@ -441,6 +441,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_asap.add_argument("--work", type=Path, default=Path(".kestrel/asap"), help="Working directory for artifacts")
     p_asap.add_argument("--loads", default="1,16", help="Comma-separated concurrency levels for GPU servers")
     p_asap.add_argument("--server-args", default="", help="Extra stock server flags to preserve")
+    p_asap.add_argument("--no-frontier", action="store_true", help="Benchmark public serving settings only")
     p_asap.set_defaults(func=_cmd_asap)
 
     p_llm = sub.add_parser("llm", help="LLM serving utilities (serve, capture, certificate)")

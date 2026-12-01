@@ -81,7 +81,7 @@ def render(
     extra = "".join("<tr><td>%s</td><td>%s</td></tr>" % (e(k), e(v)) for k, v in (speed or []))
     return (
         """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>OpenKestrel accuracy certificate</title><style>
+<title>Kestrel accuracy certificate</title><style>
 :root{--bg:#fbfaf7;--ink:#1d1c1a;--muted:#6b6862;--line:#e3e0d9;--pass:#1f7a4d;--fail:#b3261e}
 @media (prefers-color-scheme:dark){:root{--bg:#161614;--ink:#ecebe7;--muted:#a19e97;--line:#33322e;--pass:#5cc290;--fail:#f2867d}}
 body{background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif;margin:0;padding:32px 16px}
@@ -91,7 +91,7 @@ dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px
 table{border-collapse:collapse;width:100%%;margin:12px 0}td,th{border-bottom:1px solid var(--line);padding:6px 8px;text-align:right}
 td:first-child,th:first-child{text-align:left}th{font-weight:600;color:var(--muted);font-size:13px}
 </style></head><body><main>
-<h1>Accuracy certificate</h1><p class="muted">OpenKestrel (Apache-2.0)</p>
+<h1>Accuracy certificate</h1><p class="muted">Kestrel by llocus (Apache-2.0)</p>
 <div class="verdict">%s</div><p>This setting %s, on %d paired tasks.</p>
 <dl>%s</dl>
 <table><tr><th>Against stock defaults</th><th>Tasks harmed</th><th>Tasks helped</th><th>Mean score</th></tr>

@@ -196,7 +196,7 @@ def build_optimization_plan(
                 else "No active licensed frontier plugin installed."
             ),
             "message": (
-                "Workload is in the long-context regime (>=16k tokens). OpenKestrel will optimize "
+                "Workload is in the long-context regime (>=16k tokens). Kestrel will optimize "
                 "all open baselines (BF16, FP8, FP8 KV, FlashInfer vs Triton swap-control, INT4, "
                 "n-gram/MTP/public drafters). Optional licensed Kestrel Frontier plugins add "
                 "long-context frontier acceleration."

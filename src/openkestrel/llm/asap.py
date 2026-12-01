@@ -522,8 +522,8 @@ def _run_openai_server_plan(
     return out
 
 
-def _search_public_server(config: dict[str, Any], emit: Any) -> dict[str, Any]:
-    """Benchmark strictly public server plans (BF16, FP8, FP8 KV, FlashInfer vs Triton swap-control, n-gram)."""
+def _search_server(config: dict[str, Any], emit: Any) -> dict[str, Any]:
+    """Benchmark public (and, when licensed, Kestrel Frontier) server plans."""
     began = time.time()
     work = Path(config["work_dir"])
     timing = json.loads(Path(config["prompts"]).read_text(encoding="utf-8"))
@@ -534,10 +534,20 @@ def _search_public_server(config: dict[str, Any], emit: Any) -> dict[str, Any]:
     ]
     engine = config["engine"]
     plans: list[dict[str, Any]] = config["plans"]
+    plan_by_label = {p["label"]: p for p in plans}
 
     by: dict[str, dict[str, Any]] = {}
     for p in plans:
-        emit({"event": "status", "stage": f"{p['label']}: timing", "phase": "timing public settings"})
+        if p.get("eval_only") and not p.get("server_args"):
+            by[p["label"]] = {
+                "name": p["label"],
+                "error": "Eval-tier frontier plan requires a paid Kestrel Frontier license to serve",
+                "args": [],
+                "env": p.get("env", {}),
+            }
+            continue
+        phase = "timing frontier settings" if p.get("frontier") else "timing public settings"
+        emit({"event": "status", "stage": f"{p['label']}: timing", "phase": phase})
         r = _run_openai_server_plan(
             engine, p, timing, [], config["new_tokens"], config["task_tokens"], emit
         )
@@ -549,6 +559,8 @@ def _search_public_server(config: dict[str, Any], emit: Any) -> dict[str, Any]:
         raise RuntimeError(f"Baseline {plain['name']} failed to run: {plain['error']}")
     ran = [r for r in by.values() if "error" not in r and r.get("tokens_per_second")]
     winner = max(ran, key=lambda r: r["tokens_per_second"])
+    ran_public = [r for r in ran if not plan_by_label[r["name"]].get("frontier")]
+    best_public = max(ran_public, key=lambda r: r["tokens_per_second"]) if ran_public else plain
 
     # Swap control: FlashInfer vs Triton attention backend if available
     swap_label = next(
@@ -563,8 +575,7 @@ def _search_public_server(config: dict[str, Any], emit: Any) -> dict[str, Any]:
         None,
     )
     graded_names = list(dict.fromkeys([plain["name"], *([swap_label] if swap_label else []), winner["name"]]))
-    plan_by_label = {p["label"]: p for p in plans}
-    emit({"event": "stage", "stage": f"grading {len(task)} tasks on {len(graded_names)} public settings", "phase": "checking accuracy"})
+    emit({"event": "stage", "stage": f"grading {len(task)} tasks on {len(graded_names)} settings", "phase": "checking accuracy"})
     for gname in graded_names:
         gr = _run_openai_server_plan(
             engine, plan_by_label[gname], [], task, config["new_tokens"], config["task_tokens"], emit
@@ -581,6 +592,7 @@ def _search_public_server(config: dict[str, Any], emit: Any) -> dict[str, Any]:
         "winner": winner["name"],
         "results": results,
         "engine": engine,
+        "mode": config.get("mode", "public_only"),
         "noise": (
             [{"kind": "same-weights-other-attention", "plans": [plain["name"], swap_label]}]
             if swap_label
@@ -589,9 +601,9 @@ def _search_public_server(config: dict[str, Any], emit: Any) -> dict[str, Any]:
         "against": {
             "1": {
                 "vs_plain": rate / plain["tokens_per_second"],
-                "vs_best_public": rate / plain["tokens_per_second"],
-                "best_public": plain["name"],
-                "label": plain["name"],
+                "vs_best_public": rate / best_public["tokens_per_second"],
+                "best_public": best_public["name"],
+                "label": best_public["name"],
                 "plain_label": plain["name"],
             }
         },
@@ -605,6 +617,9 @@ def _search_public_server(config: dict[str, Any], emit: Any) -> dict[str, Any]:
     }
     write_json(work / "report.json", report)
     return report
+
+
+_search_public_server = _search_server
 
 
 def screen(
@@ -628,7 +643,7 @@ def screen(
     best = local.described(versus["best_public"])
 
     lines = [
-        f"OpenKestrel asap: {name} on {found['gpu']}, {report['wall_hours'] * 60:.0f} min",
+        f"Kestrel asap: {name} on {found['gpu']}, {report['wall_hours'] * 60:.0f} min",
         "",
         f"  Winner   {said} ({report['winner']})" if said != report["winner"] else f"  Winner   {report['winner']}",
         f"  Speed    {versus['vs_best_public']:.2f}x {against}"
@@ -738,7 +753,7 @@ def _check_non_served_file(model_arg: str | None) -> int | None:
 
 
 def run_asap(args: argparse.Namespace) -> int:
-    """Execute `kestrel asap` — strictly public settings across Ollama or GPU server engines."""
+    """Execute `kestrel asap` across Ollama or GPU servers (auto-enabling licensed Kestrel Frontier unless --no-frontier)."""
     _reset_progress(args.details)
     non_served = _check_non_served_file(args.model)
     if non_served is not None:
@@ -765,7 +780,7 @@ def run_asap(args: argparse.Namespace) -> int:
             else (Path(found["server"]["model"]) if found["server"] else None)
         )
         if model is None or (not (model / "config.json").exists() and not args.explain):
-            print("Name the model's folder (with config.json): OpenKestrel does not download models.")
+            print("Name the model's folder (with config.json): Kestrel does not download models.")
             return 1
         if not (found["gpu"] or args.explain):
             print("No NVIDIA GPU here; `kestrel asap --explain` shows what it would run.")
@@ -818,17 +833,19 @@ def run_asap(args: argparse.Namespace) -> int:
             timing = records + timing[: max(0, 16 - len(records))]
         engine = found["engines"][0] if found["engines"] else "vllm"
         host_args = shlex.split(args.server_args) if args.server_args else []
-        public_plan = build_optimization_plan(
+        use_frontier = not bool(getattr(args, "no_frontier", False))
+        opt_plan = build_optimization_plan(
             str(model),
             engine=engine,
             context_length=max(8192, long_tokens + 512),
             prompt_tokens=long_tokens,
-            use_frontier=False,  # asap ALWAYS picks strictly between public settings
+            use_frontier=use_frontier,
             host_args=host_args,
         )
+        has_frontier = any(p.get("frontier") for p in opt_plan["plans"])
         config = {
             "engine": engine,
-            "mode": "public_only",
+            "mode": "frontier+public" if has_frontier else "public_only",
             "model": str(model),
             "work_dir": str(args.work),
             "prompts": str(args.work / "prompts.json"),
@@ -836,8 +853,9 @@ def run_asap(args: argparse.Namespace) -> int:
             "new_tokens": 128,
             "task_tokens": 256,
             "loads": [int(n) for n in args.loads.split(",")],
-            "plans": public_plan["plans"],
-            "frontier_hint": public_plan["frontier_hint"],
+            "plugin": opt_plan["plugin"],
+            "plans": opt_plan["plans"],
+            "frontier_hint": opt_plan["frontier_hint"],
         }
 
     write_json(args.work / "prompts.json", timing)
@@ -856,7 +874,7 @@ def run_asap(args: argparse.Namespace) -> int:
         print(f"Note: {config['frontier_hint']['message']}")
 
     power = energy.power_issues()
-    report = local.search(config, _progress) if ollama else _search_public_server(config, _progress)
+    report = local.search(config, _progress) if ollama else _search_server(config, _progress)
     _settle()
     report["power"] = list(dict.fromkeys(power + energy.power_issues()))
     certs = certificates(report, typed)

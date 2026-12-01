@@ -1,4 +1,4 @@
-"""Tests for `kestrel asap`, `kestrel llm`, and open HTML swap-control certificates."""
+"""Tests for unified `kestrel asap`, `kestrel llm`, and open HTML swap-control certificates."""
 from __future__ import annotations
 
 import io
@@ -10,53 +10,60 @@ from pathlib import Path
 from unittest import mock
 
 from openkestrel import cli
-from openkestrel.llm import asap, certificate, local
+from openkestrel.llm import asap, local
 from openkestrel.llm.core import Plan
 from openkestrel.plugins import FrontierPlugin, PluginStatus
 
 
 class _FakeLicensedFrontierPlugin(FrontierPlugin):
-    """Simulates a licensed frontier plugin to verify `kestrel asap` NEVER picks frontier plans."""
+    """Simulates a licensed Kestrel Frontier plugin registered via the plugin SPI."""
 
-    name = "fake-frontier"
-    version = "9.9.9"
+    name = "kestrel-frontier"
+    version = "0.1.0"
 
     def status(self) -> PluginStatus:
         return PluginStatus(
             name=self.name,
             version=self.version,
-            installed=True,
             licensed=True,
             sub="test@example.com",
-            tier="pro",
+            tier="paid",
             features=("subq",),
         )
 
     def verify_token(self, token: str) -> PluginStatus:
         return self.status()
 
-    def build_frontier_plans(
+    def candidates(
         self,
-        model: str,
         *,
+        model: str,
         engine: str,
         context_length: int,
         prompt_tokens: int,
+        base_plans: list[Plan],
     ) -> list[Plan]:
         return [
             Plan(
-                label="frontier-secret-plan",
                 engine=engine,
-                model=model,
-                args={"max_model_len": context_length, "secret_mode": "on"},
-                env={"KESTREL_SECRET": "1"},
-                frontier=True,
-                notes="Should never appear in kestrel asap",
+                artifact=model,
+                artifact_id="fake-artifact",
+                settings={"context_length": context_length, "frontier": {"mode": "fast"}},
+                label="vllm:frontier-fast",
             )
         ]
 
+    def server_args(self, plan: Plan, base_args: list[str]) -> list[str]:
+        return [*base_args, "--attention-backend", "CUSTOM"]
 
-class TestAsapPublicOnly(unittest.TestCase):
+    def plan_env(self, plan: Plan) -> dict[str, str]:
+        return {"KESTREL_FRONTIER_MODE": "fast"}
+
+    def serving_recipe(self, plan: Plan) -> dict[str, object]:
+        return {"tier": "paid", "label": plan.label, "args": ["--attention-backend", "CUSTOM"], "env": self.plan_env(plan)}
+
+
+class TestUnifiedKestrelAsap(unittest.TestCase):
     def test_asap_explain_ollama(self):
         fake_found = {
             "gpu": None,
@@ -67,9 +74,9 @@ class TestAsapPublicOnly(unittest.TestCase):
                 "base": "http://127.0.0.1:11434",
                 "models": ["qwen3-0.6b:latest"],
                 "hardware": "12-core CPU, 16 GB RAM",
-                "p_cores": [0, 2, 4, 6],
+                "p_cores": 6,
                 "vulkan": True,
-                "env": {},
+                "yours": {},
             },
         }
         with tempfile.TemporaryDirectory() as td:
@@ -96,7 +103,7 @@ class TestAsapPublicOnly(unittest.TestCase):
             self.assertTrue((work / "types.json").exists())
             self.assertIn(f"kestrel llm serve {work}", buf.getvalue())
 
-    def test_asap_never_selects_frontier_even_with_licensed_plugin(self):
+    def test_asap_unifies_licensed_frontier_and_honors_no_frontier(self):
         fake_found = {
             "gpu": "NVIDIA H100 80GB HBM3",
             "engines": ["vllm"],
@@ -108,7 +115,9 @@ class TestAsapPublicOnly(unittest.TestCase):
             model_dir = Path(td) / "fake-model"
             model_dir.mkdir()
             (model_dir / "config.json").write_text('{"model_type": "llama"}', encoding="utf-8")
-            work = Path(td) / "asap_gpu"
+
+            # Default with licensed plugin: includes frontier + public under the same command
+            work_frontier = Path(td) / "asap_frontier"
             buf = io.StringIO()
             with (
                 mock.patch.object(asap, "detect", return_value=fake_found),
@@ -122,20 +131,40 @@ class TestAsapPublicOnly(unittest.TestCase):
                     "--traffic",
                     "standard",
                     "--work",
-                    str(work),
+                    str(work_frontier),
                 ])
             self.assertEqual(rc, 0)
-            cfg = json.loads((work / "config.json").read_text(encoding="utf-8"))
+            cfg = json.loads((work_frontier / "config.json").read_text(encoding="utf-8"))
             self.assertEqual(cfg["engine"], "vllm")
-            self.assertEqual(cfg["mode"], "public_only")
-            plans = cfg["plans"]
-            self.assertGreaterEqual(len(plans), 3)
-            for entry in plans:
-                self.assertFalse(entry["frontier"], f"Frontier plan leaked into asap: {entry}")
-                self.assertNotIn("secret_mode", entry["settings"])
-                self.assertNotIn("prompt_filter", entry["label"])
-                self.assertNotIn("sparse_decode", entry["label"])
-                self.assertNotIn("frontier", entry["label"])
+            self.assertEqual(cfg["mode"], "frontier+public")
+            frontier_entries = [p for p in cfg["plans"] if p["frontier"]]
+            self.assertEqual(len(frontier_entries), 1)
+            self.assertEqual(frontier_entries[0]["label"], "vllm:frontier-fast")
+
+            # With --no-frontier: strictly public settings only
+            work_public = Path(td) / "asap_public"
+            buf2 = io.StringIO()
+            with (
+                mock.patch.object(asap, "detect", return_value=fake_found),
+                mock.patch("openkestrel.llm.optimize.get_frontier_plugin", return_value=fake_plugin),
+                redirect_stdout(buf2),
+            ):
+                rc2 = cli.main([
+                    "asap",
+                    str(model_dir),
+                    "--explain",
+                    "--traffic",
+                    "standard",
+                    "--no-frontier",
+                    "--work",
+                    str(work_public),
+                ])
+            self.assertEqual(rc2, 0)
+            cfg2 = json.loads((work_public / "config.json").read_text(encoding="utf-8"))
+            self.assertEqual(cfg2["mode"], "public_only")
+            self.assertGreaterEqual(len(cfg2["plans"]), 3)
+            for entry in cfg2["plans"]:
+                self.assertFalse(entry["frontier"], f"Frontier plan leaked with --no-frontier: {entry}")
 
     def test_asap_end_to_end_ollama_pass_and_fail(self):
         fake_found = {
@@ -147,9 +176,9 @@ class TestAsapPublicOnly(unittest.TestCase):
                 "base": "http://127.0.0.1:11434",
                 "models": ["qwen3-0.6b:latest"],
                 "hardware": "12-core CPU, 16 GB RAM",
-                "p_cores": [0, 2, 4, 6],
+                "p_cores": 6,
                 "vulkan": True,
-                "env": {},
+                "yours": {},
             },
         }
         all_ok = "1" * 200
@@ -208,7 +237,6 @@ class TestAsapPublicOnly(unittest.TestCase):
                 },
             }
 
-        # PASS case
         with tempfile.TemporaryDirectory() as td:
             work = Path(td) / "pass_run"
             buf = io.StringIO()
@@ -222,16 +250,15 @@ class TestAsapPublicOnly(unittest.TestCase):
                 rc = cli.main(["asap", "qwen3-0.6b", "--traffic", "standard", "--quick", "--work", str(work)])
             self.assertEqual(rc, 0)
             out = buf.getvalue()
+            self.assertIn("Kestrel asap:", out)
             self.assertIn("PASS", out)
             self.assertIn("flash attention", out)
-            self.assertTrue((work / "report.json").exists())
             cert_path = work / "certificate-lookup.html"
             self.assertTrue(cert_path.exists())
             html_text = cert_path.read_text(encoding="utf-8")
-            self.assertIn("OpenKestrel", html_text)
+            self.assertIn("Kestrel by llocus", html_text)
             self.assertIn("PASS", html_text)
 
-        # FAIL case
         with tempfile.TemporaryDirectory() as td:
             work = Path(td) / "fail_run"
             buf = io.StringIO()
@@ -296,8 +323,8 @@ class TestAsapPublicOnly(unittest.TestCase):
             data = json.loads(buf.getvalue())
             self.assertTrue(data["passed"])
             self.assertEqual(data["tasks"], 200)
-            self.assertTrue(html_out.exists())
             html_doc = html_out.read_text(encoding="utf-8")
+            self.assertIn("Kestrel accuracy certificate", html_doc)
             self.assertIn("FP8 KV cache", html_doc)
             self.assertIn("PASS", html_doc)
 
@@ -319,7 +346,6 @@ class TestAsapPublicOnly(unittest.TestCase):
                 rc = cli.main(["llm", "serve", str(work)])
             self.assertEqual(rc, 0)
             m_serve.assert_called_once()
-
 
     def test_local_search_public_switches_and_combo(self):
         with tempfile.TemporaryDirectory() as td:
@@ -349,7 +375,6 @@ class TestAsapPublicOnly(unittest.TestCase):
                     "yours": {},
                 },
             }
-            seen_names = []
             speeds = {
                 "ollama": 40.0,
                 "ollama+cpu": 30.0,
@@ -359,7 +384,6 @@ class TestAsapPublicOnly(unittest.TestCase):
             }
 
             def _fake_run(o, model, name, env, options, timing, task, new_tokens, task_tokens, score=False):
-                seen_names.append(name)
                 tps = speeds.get(name, 38.0)
                 out = {
                     "name": name,
@@ -381,11 +405,6 @@ class TestAsapPublicOnly(unittest.TestCase):
 
             self.assertEqual(rep["winner"], "ollama+fa+batch1024")
             self.assertEqual(rep["noise"][0]["kind"], "same-weights-cross-engine")
-            for n in seen_names:
-                self.assertNotIn("frontier", n)
-                self.assertNotIn("subq", n)
-                self.assertNotIn("prompt_filter", n)
-                self.assertNotIn("sparse_decode", n)
 
 
 if __name__ == "__main__":

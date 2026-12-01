@@ -1,16 +1,20 @@
-![OpenKestrel — Fast LLM serving, accuracy certified](assets/banner.svg)
+![Kestrel by llocus — Fast LLM serving, accuracy certified](assets/banner.svg)
 
 ![License: Apache-2.0](https://img.shields.io/badge/license-Apache%202.0-15803d?style=flat-square&labelColor=102519)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-16a34a?style=flat-square&labelColor=102519)
 ![Zero Dependencies](https://img.shields.io/badge/deps-zero-22c55e?style=flat-square&labelColor=102519)
 ![Engines](https://img.shields.io/badge/engines-Ollama%20%C2%B7%20vLLM%20%C2%B7%20SGLang%20%C2%B7%20TRT--LLM-047857?style=flat-square&labelColor=102519)
 
-Most serving tweaks come down to guesswork: flip flash attention, quantize the KV cache, adjust thread counts, and hope answers didn't quietly degrade. **OpenKestrel** takes the guesswork out. It benchmarks stock serving settings on your actual hardware and traffic, measures the natural noise floor of a stock kernel swap, and only certifies a faster setup if it stays within that noise floor.
+**Kestrel** is the open-source AI serving optimizer and statistical accuracy certifier from **[llocus](https://llocus.cc)** — the frontier AI optimization lab.
+
+Most serving tweaks come down to guesswork: flip flash attention, quantize the KV cache, tweak thread counts, and hope answers didn't quietly degrade. Kestrel takes the guesswork out. It benchmarks serving configurations on your actual hardware and traffic, measures the natural noise floor of a stock kernel swap, and only certifies a faster setup if it stays within that noise floor.
+
+*(The repository and PyPI package are published under `openkestrel` because `kestrel` was already taken — the tool and CLI command are simply `kestrel`.)*
 
 ```text
 $ kestrel asap qwen3-0.6b --traffic standard --quick
 
-OpenKestrel asap: qwen3-0.6b:latest on Intel(R) Core(TM) Ultra 7 155H, 4 min
+Kestrel asap: qwen3-0.6b:latest on Intel(R) Core(TM) Ultra 7 155H, 4 min
 
   Winner   flash attention + batch 1024 (ollama+fa+batch1024)
   Speed    1.28x Ollama defaults
@@ -40,13 +44,13 @@ pip install -e .
 
 ## Run `kestrel asap`
 
-Point `kestrel asap` at any local Ollama model or a local Hugging Face model directory containing `config.json`. OpenKestrel never downloads weights on its own.
+Point `kestrel asap` at any local Ollama model or a local Hugging Face model directory containing `config.json`. Kestrel never downloads weights on its own.
 
 ```bash
 # 1. Dry-run: inspect detected hardware, engine, and planned search
 kestrel asap qwen3-0.6b --explain --traffic standard --quick
 
-# 2. Benchmark stock settings and generate an HTML accuracy certificate
+# 2. Benchmark serving settings and generate an HTML accuracy certificate
 kestrel asap qwen3-0.6b --traffic standard --quick --details
 
 # 3. Serve or install the certified winning configuration
@@ -58,6 +62,8 @@ On a GPU host running **vLLM** or **SGLang**:
 ```bash
 kestrel asap /path/to/model --traffic standard --quick --details
 ```
+
+Out of the box (Apache-2.0), `kestrel asap` benchmarks public stock settings. If you install an optional licensed **Kestrel Frontier** plugin (`kestrel login <token>`), the exact same `kestrel asap` and `kestrel optimize` commands automatically include llocus's frontier long-context primitives (pass `--no-frontier` at any time to compare public baselines only).
 
 ### Use your real traffic
 
@@ -76,26 +82,24 @@ kestrel asap qwen3-0.6b --traffic traffic.jsonl
 
 ## What `kestrel asap` searches
 
-`kestrel asap` strictly evaluates **public, stock serving switches** — never closed kernels or hidden parameters.
-
-| Stack | Stock settings evaluated | Kernel-swap noise floor |
+| Stack | Public stock settings evaluated | Kernel-swap noise floor |
 | --- | --- | --- |
 | **Ollama** (CPU / iGPU / GPU) | Defaults, your existing `OLLAMA_*` env, CPU vs. Vulkan vs. hybrid GPU-prefill, P-core thread pinning, flash attention, `num_batch=1024`, stock `ngram-mod` & `draft-mtp` speculation, and top combinations | Same weights across stock devices (GPU vs. CPU or CPU vs. Vulkan) |
-| **vLLM / SGLang** (GPU) | BF16 baseline, FP8 weights + FP8 KV cache, stock attention backend swap (`FLASHINFER` vs. `TRITON_ATTN`), INT4 quantization, and stock speculative decoding | Same weights across stock attention backends |
+| **vLLM / SGLang** (GPU) | BF16 baseline, FP8 weights + FP8 KV cache, stock attention backend swap (`FLASHINFER` vs. `TRITON_ATTN`), INT4 quantization, and stock speculative decoding *(plus licensed Kestrel Frontier kernels when installed)* | Same weights across stock attention backends |
 
-On Linux hosts with **RAPL** or **NVML**, OpenKestrel also records processor and GPU joules per token alongside throughput and latency.
+On Linux hosts with **RAPL** or **NVML**, Kestrel also records processor and GPU joules per token alongside throughput and latency.
 
 ---
 
 ## Swap-control accuracy certification
 
-Running the **exact same weights** on a different stock device or attention backend already flips a small number of answers due to floating-point accumulation order. OpenKestrel uses that swap as an objective accuracy noise floor:
+Running the **exact same weights** on a different stock device or attention backend already flips a small number of answers due to floating-point accumulation order. Kestrel uses that swap as an objective accuracy noise floor:
 
 - **Reference:** stock default serving configuration.
 - **Swap control:** identical weights on another stock device or attention backend.
-- **Candidate:** a faster public configuration being tested.
+- **Candidate:** a faster configuration being tested.
 
-Every arm answers the same paired tasks. A candidate earns a **PASS** certificate (written as a self-contained HTML file) only when it evaluates at least 200 paired tasks, harms no more tasks than the stock kernel swap, and achieves a mean score at least as high. If the fastest setting fails certification, OpenKestrel falls back to the fastest setting that passed — or leaves your existing setup untouched.
+Every arm answers the same paired tasks. A candidate earns a **PASS** certificate (written as a self-contained HTML file) only when it evaluates at least 200 paired tasks, harms no more tasks than the stock kernel swap, and achieves a mean score at least as high. If the fastest setting fails certification, Kestrel falls back to the fastest setting that passed — or leaves your existing setup untouched.
 
 Run certification tools standalone at any time:
 
@@ -120,10 +124,10 @@ kestrel llm certificate \
 
 ## Planning & recipe export
 
-Generate structured public serving plans or export exact CLI flags without running a benchmark:
+Generate structured serving plans or export exact CLI flags without running a benchmark:
 
 ```bash
-# List public plans for vLLM, SGLang, Ollama, or TensorRT-LLM
+# List serving plans for vLLM, SGLang, Ollama, or TensorRT-LLM
 kestrel optimize --model meta-llama/Llama-3.1-8B-Instruct --engine vllm --context 8192
 
 # Include INT4 and MTP candidates as JSON
@@ -139,23 +143,23 @@ kestrel optimize --model meta-llama/Llama-3.1-8B-Instruct --export-recipe vllm:f
 
 | Command | Purpose |
 | --- | --- |
-| `kestrel asap [model]` | Detect stack, benchmark stock settings, certify accuracy, write HTML certificates |
-| `kestrel optimize --model <id>` | Generate public serving plans and export recipes (`vllm`, `sglang`, `ollama`, `trtllm`) |
+| `kestrel asap [model]` | Detect stack, benchmark settings, certify accuracy, write HTML certificates |
+| `kestrel optimize --model <id>` | Generate serving plans and export recipes (`vllm`, `sglang`, `ollama`, `trtllm`) |
 | `kestrel certify` | Compute exact sequential swap-control harm-rate thresholds and verdicts |
 | `kestrel llm serve <work>` | Launch or install the certified winning setup from a `kestrel asap` run |
 | `kestrel llm capture <upstream>` | Loopback HTTP proxy that records live requests to JSONL |
 | `kestrel llm certificate` | Score task JSONLs against a swap control and emit an HTML certificate |
 | `kestrel status` | Show version, local machine ID, supported engines, and installed plugins |
 | `kestrel plugins` | List plugins discovered via the `openkestrel.plugins` entry-point group |
-| `kestrel login` / `logout` / `license` | Store or remove an optional plugin license token (`0600` local file) |
+| `kestrel login` / `logout` / `license` | Store or remove a Kestrel Frontier license token (`0600` local file) |
 
 ---
 
-## Design principles & optional plugins
+## Open core + Kestrel Frontier
 
-- **Local-only by construction:** Zero telemetry, zero analytics, zero unsolicited network calls. All traffic stays on loopback (`127.0.0.1`).
+- **Local-only by construction:** Zero telemetry, zero analytics, zero unsolicited network calls. All benchmark traffic stays on loopback (`127.0.0.1`).
 - **Zero runtime dependencies:** Built entirely on Python's standard library so it drops cleanly into existing serving environments without dependency conflicts.
-- **Clean open-source boundary:** OpenKestrel contains zero proprietary kernels or compiled binaries, and `kestrel asap` exclusively compares public settings. Optional third-party or commercial plugins (such as `kestrel-frontier` for 16k+ long-context GPU workloads) can integrate cleanly through the standard `openkestrel.plugins` entry-point group.
+- **One CLI, open core + frontier lab plugins:** This repository is 100% Apache-2.0 open source with zero proprietary binaries. For 16k+ long-context GPU fleets, **[Kestrel Frontier](https://llocus.cc/kestrel)** plugs into the exact same `kestrel` CLI via Python's standard `openkestrel.plugins` entry-point group.
 
 ## Development & tests
 
