@@ -17,6 +17,8 @@ from openkestrel.licensing import (
     save_token,
     validate_token_syntax,
 )
+from openkestrel.llm import asap as llm_asap
+from openkestrel.llm import certificate as llm_certificate
 from openkestrel.llm.adapters import SUPPORTED_ENGINES
 from openkestrel.llm.core import Plan, digest_json
 from openkestrel.llm.harm_test import (
@@ -325,6 +327,54 @@ def _cmd_certify(args: argparse.Namespace) -> int:
     return 0
 
 
+
+def _cmd_asap(args: argparse.Namespace) -> int:
+    return int(llm_asap.run_asap(args))
+
+
+def _cmd_llm_serve(args: argparse.Namespace) -> int:
+    return int(llm_asap.serve(args.work, args.port, host=args.host))
+
+
+def _cmd_llm_capture(args: argparse.Namespace) -> int:
+    llm_asap.capture(args.upstream, args.port, args.out, args.minutes)
+    return 0
+
+
+def _cmd_llm_certificate(args: argparse.Namespace) -> int:
+    def _load(path: Path) -> dict[Any, Any]:
+        with path.open(encoding="utf-8") as fh:
+            return llm_certificate.scores(fh)
+
+    cert = llm_certificate.certify(
+        _load(args.reference),
+        _load(args.swap),
+        _load(args.candidate),
+        min_tasks=args.min_tasks,
+    )
+    if args.out is not None:
+        html_doc = llm_certificate.render(
+            cert,
+            setting=args.setting,
+            model=args.model,
+            hardware=args.hardware,
+            tasks=args.tasks,
+        )
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(html_doc, encoding="utf-8")
+    verdict = "PASS" if cert["passed"] else "FAIL"
+    lines = [
+        f"Accuracy certificate ({args.setting}): {verdict}",
+        f"  Paired tasks: {cert['tasks']}, reference mean={cert['reference_mean']:.3f}",
+        f"  Swap noise floor: harmed={cert['swap']['harmed']}, helped={cert['swap']['helped']}, mean={cert['swap']['mean']:.3f}",
+        f"  Candidate:        harmed={cert['candidate']['harmed']}, helped={cert['candidate']['helped']}, mean={cert['candidate']['mean']:.3f}",
+    ]
+    if args.out is not None:
+        lines.append(f"  HTML written: {args.out}")
+    _emit(cert, args.json, lines)
+    return 0 if cert["passed"] else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="kestrel", description="OpenKestrel LLM serving optimizer & certifier")
     ap.add_argument("--version", action="version", version=f"openkestrel {__version__}")
@@ -374,6 +424,53 @@ def build_parser() -> argparse.ArgumentParser:
     p_cert.add_argument("--outcomes-json", default=None)
     p_cert.add_argument("--json", action="store_true")
     p_cert.set_defaults(func=_cmd_certify)
+
+    p_asap = sub.add_parser(
+        "asap",
+        help="Auto-benchmark public serving settings on local Ollama or GPU server and certify accuracy",
+    )
+    p_asap.add_argument("model", nargs="?", default=None, help="Ollama model name or local model folder")
+    p_asap.add_argument(
+        "--traffic",
+        default=None,
+        help="Traffic source: 'standard', 'record' (15 min proxy), or path to a JSONL capture",
+    )
+    p_asap.add_argument("--quick", action="store_true", help="Shorter timing pass for a fast check")
+    p_asap.add_argument("--explain", action="store_true", help="Print the planned public search without running")
+    p_asap.add_argument("--details", action="store_true", help="Stream detailed benchmark progress")
+    p_asap.add_argument("--work", type=Path, default=Path(".kestrel/asap"), help="Working directory for artifacts")
+    p_asap.add_argument("--loads", default="1,16", help="Comma-separated concurrency levels for GPU servers")
+    p_asap.add_argument("--server-args", default="", help="Extra stock server flags to preserve")
+    p_asap.set_defaults(func=_cmd_asap)
+
+    p_llm = sub.add_parser("llm", help="LLM serving utilities (serve, capture, certificate)")
+    llm_sub = p_llm.add_subparsers(dest="llm_command", required=True)
+
+    p_llm_serve = llm_sub.add_parser("serve", help="Serve or install the winning setting from a kestrel asap run")
+    p_llm_serve.add_argument("work", type=Path, help="Working directory produced by `kestrel asap`")
+    p_llm_serve.add_argument("--port", type=int, default=8000, help="Port for vLLM/SGLang server")
+    p_llm_serve.add_argument("--host", default="127.0.0.1", help="Bind host for vLLM/SGLang server")
+    p_llm_serve.set_defaults(func=_cmd_llm_serve)
+
+    p_llm_cap = llm_sub.add_parser("capture", help="Record real request traffic via a transparent loopback proxy")
+    p_llm_cap.add_argument("upstream", help="Upstream server URL (e.g. http://127.0.0.1:11434)")
+    p_llm_cap.add_argument("--port", type=int, default=8001, help="Local proxy listen port")
+    p_llm_cap.add_argument("--out", type=Path, default=Path("traffic.jsonl"), help="Output JSONL file")
+    p_llm_cap.add_argument("--minutes", type=float, default=15.0, help="Recording duration in minutes")
+    p_llm_cap.set_defaults(func=_cmd_llm_capture)
+
+    p_llm_cert = llm_sub.add_parser("certificate", help="Generate a swap-control accuracy certificate from task JSONLs")
+    p_llm_cert.add_argument("--reference", type=Path, required=True, help="Reference task JSONL")
+    p_llm_cert.add_argument("--swap", type=Path, required=True, help="Stock kernel-swap task JSONL")
+    p_llm_cert.add_argument("--candidate", type=Path, required=True, help="Candidate task JSONL")
+    p_llm_cert.add_argument("--setting", required=True, help="Candidate setting label")
+    p_llm_cert.add_argument("--model", default="", help="Model name for HTML certificate")
+    p_llm_cert.add_argument("--hardware", default="", help="Hardware description for HTML certificate")
+    p_llm_cert.add_argument("--tasks", default="", help="Task suite description for HTML certificate")
+    p_llm_cert.add_argument("--min-tasks", type=int, default=llm_certificate.MIN_TASKS)
+    p_llm_cert.add_argument("--out", type=Path, default=None, help="Optional HTML output path")
+    p_llm_cert.add_argument("--json", action="store_true")
+    p_llm_cert.set_defaults(func=_cmd_llm_certificate)
 
     return ap
 
