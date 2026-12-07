@@ -19,6 +19,9 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+import urllib.request
+from openkestrel.llm.model_info import inspect_model_dir
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -400,6 +403,180 @@ def _server_ready(base: str) -> bool:
         return False
 
 
+
+PREFIX_CACHE_CONTAMINATION_THRESHOLD = 0.01  # >1% cached prompt tokens flags a cold benchmark as contaminated
+
+
+def _chat_stream_request(
+    base: str,
+    payload: dict[str, Any],
+    *,
+    timeout: float = 600.0,
+) -> dict[str, Any]:
+    """
+    Send a streaming OpenAI /v1/chat/completions request using pure stdlib urllib.
+    Measures true TTFT (first content/delta chunk), decode latency, prompt/completion tokens,
+    and cached prompt tokens (`usage.prompt_tokens_details.cached_tokens`).
+    Falls back cleanly if the server responds with non-streaming JSON.
+    """
+    req_body = {
+        **payload,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+    }
+    data = json.dumps(req_body).encode("utf-8")
+    req = urllib.request.Request(
+        f"{base}/v1/chat/completions",
+        data=data,
+        headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
+        method="POST",
+    )
+    t0 = time.perf_counter()
+    first_tok_t: float | None = None
+    chunks: list[str] = []
+    usage: dict[str, Any] = {}
+
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        ctype = (resp.headers.get("Content-Type") or "").lower()
+        if "text/event-stream" not in ctype:
+            raw = resp.read().decode("utf-8", errors="replace")
+            elapsed = time.perf_counter() - t0
+            obj = json.loads(raw)
+            msg = ((obj.get("choices") or [{}])[0].get("message") or {})
+            text = str(msg.get("content") or "")
+            usage = obj.get("usage") or {}
+            comp = int(usage.get("completion_tokens") or max(1, len(text.split())))
+            prompt_tok = int(usage.get("prompt_tokens") or 0)
+            cached_tok = int((usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
+            return {
+                "content": text,
+                "total_s": elapsed,
+                "ttft_s": elapsed,
+                "decode_s": 0.0,
+                "prompt_tokens": prompt_tok,
+                "completion_tokens": comp,
+                "cached_tokens": cached_tok,
+                "streamed": False,
+            }
+
+        for raw_line in resp:
+            line = raw_line.decode("utf-8", errors="replace").strip()
+            if not line or not line.startswith("data:"):
+                continue
+            body = line[5:].strip()
+            if body == "[DONE]":
+                break
+            try:
+                ev = json.loads(body)
+            except json.JSONDecodeError:
+                continue
+            if ev.get("usage"):
+                usage = ev["usage"]
+            choices = ev.get("choices") or []
+            if choices:
+                delta = choices[0].get("delta") or {}
+                piece = delta.get("content") or delta.get("reasoning_content") or ""
+                if piece:
+                    if first_tok_t is None:
+                        first_tok_t = time.perf_counter()
+                    chunks.append(piece)
+
+    t_end = time.perf_counter()
+    total_s = max(t_end - t0, 1e-9)
+    ttft_s = (first_tok_t - t0) if first_tok_t is not None else total_s
+    decode_s = max(total_s - ttft_s, 0.0)
+    text = "".join(chunks)
+    comp = int(usage.get("completion_tokens") or len(chunks))
+    prompt_tok = int(usage.get("prompt_tokens") or 0)
+    cached_tok = int((usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
+    return {
+        "content": text,
+        "total_s": total_s,
+        "ttft_s": ttft_s,
+        "decode_s": decode_s,
+        "prompt_tokens": prompt_tok,
+        "completion_tokens": comp,
+        "cached_tokens": cached_tok,
+        "streamed": True,
+    }
+
+
+def _slice_unseen_prompts_per_load(
+    prompts: list[dict[str, Any]],
+    loads: Sequence[int],
+) -> dict[int, list[dict[str, Any]]]:
+    """
+    Partition timing prompts into disjoint unseen slices across concurrency loads
+    so higher-concurrency loads never get inflated by prefix-cache hits from earlier loads.
+    If the pool is too small, attaches a unique per-request nonce prefix to guarantee fresh prefixes.
+    """
+    out: dict[int, list[dict[str, Any]]] = {}
+    if not prompts:
+        return {int(ld): [] for ld in loads}
+    cursor = 0
+    nonce_seq = 0
+    for ld in loads:
+        ld_i = max(1, int(ld))
+        want = max(ld_i, min(len(prompts), max(4, ld_i)))
+        if cursor + want <= len(prompts):
+            out[ld_i] = prompts[cursor : cursor + want]
+            cursor += want
+        else:
+            fresh: list[dict[str, Any]] = []
+            for i in range(want):
+                src = prompts[(cursor + i) % len(prompts)]
+                nonce_seq += 1
+                msgs = [dict(m) for m in src.get("messages", [])]
+                if msgs:
+                    msgs[0] = {**msgs[0], "content": f"[kestrel-fresh-{ld_i}-{nonce_seq}] " + str(msgs[0].get("content", ""))}
+                fresh.append({**src, "messages": msgs})
+            out[ld_i] = fresh
+            cursor += want
+    return out
+
+
+def _read_prefix_cache_metric(base: str) -> float | None:
+    """Best-effort read of vLLM/SGLang Prometheus prefix-cache hit rate from /metrics."""
+    try:
+        with urllib.request.urlopen(f"{base}/metrics", timeout=2.0) as resp:
+            text = resp.read().decode("utf-8", errors="replace")
+    except Exception:
+        return None
+    hits = queries = None
+    for line in text.splitlines():
+        if line.startswith("#"):
+            continue
+        if "prefix_cache_hits_total" in line:
+            try:
+                hits = float(line.rsplit(None, 1)[-1])
+            except ValueError:
+                pass
+        elif "prefix_cache_queries_total" in line:
+            try:
+                queries = float(line.rsplit(None, 1)[-1])
+            except ValueError:
+                pass
+    if hits is not None and queries and queries > 0:
+        return hits / queries
+    return None
+
+
+def _apply_thinking_off(payload: dict[str, Any], thinking_disable_kwargs: dict[str, Any] | None) -> dict[str, Any]:
+    """Attach model-appropriate thinking-disable chat_template_kwargs cleanly."""
+    if not thinking_disable_kwargs:
+        return payload
+    merged = {**thinking_disable_kwargs, **(payload.get("chat_template_kwargs") or {})}
+    return {**payload, "chat_template_kwargs": merged}
+
+
+def _percentile(vals: Sequence[float], pct: float) -> float:
+    if not vals:
+        return 0.0
+    s = sorted(vals)
+    idx = min(len(s) - 1, max(0, int(round((pct / 100.0) * (len(s) - 1)))))
+    return float(s[idx])
+
+
 def _run_openai_server_plan(
     engine: str,
     plan_entry: dict[str, Any],
@@ -408,109 +585,168 @@ def _run_openai_server_plan(
     new_tokens: int,
     task_tokens: int,
     emit: Any,
+    *,
+    loads: Sequence[int] = (1,),
+    thinking_disable_kwargs: dict[str, Any] | None = None,
+    server_base_override: str | None = None,
 ) -> dict[str, Any]:
-    """Run one public vLLM/SGLang setting on a loopback server and measure speed + accuracy."""
+    """Run one public server setting on loopback and measure streaming TTFT/prefill/decode + accuracy."""
     name = plan_entry["label"]
     out: dict[str, Any] = {
         "name": name,
         "engine": engine,
         "args": plan_entry["server_args"],
         "env": plan_entry.get("env", {}),
-        "public": True,
+        "public": not bool(plan_entry.get("frontier", False)),
+        "lossless": bool(plan_entry.get("lossless", False)),
     }
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
 
-    if engine == "vllm":
-        cmd = [sys.executable, "-m", "vllm.entrypoints.openai.api_server", *plan_entry["server_args"],
-               "--host", "127.0.0.1", "--port", str(port)]
-    elif engine == "sglang":
-        cmd = [sys.executable, "-m", "sglang.launch_server", *plan_entry["server_args"],
-               "--host", "127.0.0.1", "--port", str(port)]
+    proc: subprocess.Popen[str] | None = None
+    if server_base_override:
+        base = server_base_override.rstrip("/")
     else:
-        out["error"] = f"Live server benchmarking for {engine} requires vllm or sglang"
-        return out
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
 
-    base = f"http://127.0.0.1:{port}"
-    proc = subprocess.Popen(
-        cmd,
-        env={**os.environ, **plan_entry.get("env", {})},
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    try:
-        deadline = time.monotonic() + 300
-        while not _server_ready(base):
-            if proc.poll() is not None:
-                err = (proc.stderr.read() if proc.stderr else "").strip().splitlines()
-                raise RuntimeError(err[-1] if err else f"{engine} exited with {proc.returncode}")
-            if time.monotonic() > deadline:
-                raise TimeoutError(f"{engine} startup timed out")
-            time.sleep(0.5)
+        if engine == "vllm":
+            cmd = [sys.executable, "-m", "vllm.entrypoints.openai.api_server", *plan_entry["server_args"],
+                   "--host", "127.0.0.1", "--port", str(port)]
+        elif engine == "sglang":
+            cmd = [sys.executable, "-m", "sglang.launch_server", *plan_entry["server_args"],
+                   "--host", "127.0.0.1", "--port", str(port)]
+        elif engine == "llamacpp":
+            cmd = ["llama-server", *plan_entry["server_args"], "--host", "127.0.0.1", "--port", str(port)]
+        elif engine == "basalt":
+            cmd = ["basalt", "serve", *plan_entry["server_args"], "--host", "127.0.0.1", "--port", str(port)]
+        else:
+            out["error"] = f"Live server benchmarking for {engine} requires vllm, sglang, llamacpp, or basalt"
+            return out
 
-        served_id = http(base, "/v1/models", timeout=5)["data"][0]["id"]
-        # Warmup
-        http(
-            base,
-            "/v1/chat/completions",
-            {"model": served_id, "messages": [{"role": "user", "content": "Hello"}], "max_tokens": 8, "temperature": 0},
-            timeout=120,
+        base = f"http://127.0.0.1:{port}"
+        proc = subprocess.Popen(
+            cmd,
+            env={**os.environ, **plan_entry.get("env", {})},
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
         )
 
+    try:
+        if proc is not None:
+            deadline = time.monotonic() + 300
+            while not _server_ready(base):
+                if proc.poll() is not None:
+                    err = (proc.stderr.read() if proc.stderr else "").strip().splitlines()
+                    raise RuntimeError(err[-1] if err else f"{engine} exited with {proc.returncode}")
+                if time.monotonic() > deadline:
+                    raise TimeoutError(f"{engine} startup timed out")
+                time.sleep(0.5)
+
+        served_id = http(base, "/v1/models", timeout=5)["data"][0]["id"]
+        # Warmup (tiny neutral prompt unrelated to timing set)
+        warmup_payload = _apply_thinking_off(
+            {"model": served_id, "messages": [{"role": "user", "content": "Hello"}], "max_tokens": 4, "temperature": 0},
+            thinking_disable_kwargs,
+        )
+        http(base, "/v1/chat/completions", warmup_payload, timeout=120)
+
         if timing:
-            counts: list[int] = []
-            times: list[float] = []
-            before_gpu = energy.gpu_counters()
-            for prompt in timing:
-                t0 = time.perf_counter()
-                r = http(
-                    base,
-                    "/v1/chat/completions",
-                    {
+            load_list = [max(1, int(ld)) for ld in (loads or (1,))]
+            per_load_prompts = _slice_unseen_prompts_per_load(timing, load_list)
+            loads_out: dict[str, Any] = {}
+            any_contaminated = False
+
+            for ld in load_list:
+                batch = per_load_prompts[ld]
+                before_gpu = energy.gpu_counters()
+                t_wall0 = time.perf_counter()
+
+                def _one_req(prompt: dict[str, Any]) -> dict[str, Any]:
+                    p_payload: dict[str, Any] = {
                         "model": served_id,
                         "messages": prompt["messages"],
                         "max_tokens": prompt.get("new_tokens", new_tokens),
                         "temperature": 0,
-                    },
-                    timeout=600,
-                )
-                times.append(time.perf_counter() - t0)
-                counts.append(int(r.get("usage", {}).get("completion_tokens", 0)))
-            after_gpu = energy.gpu_counters()
-            gpu_j = (
-                sum(a - b for b, a in zip(before_gpu, after_gpu)) / 1000.0
-                if before_gpu and after_gpu
-                else None
-            )
-            rate = sum(counts) / max(sum(times), 1e-9)
-            out.update(
-                tokens_per_second=rate,
-                loads={
-                    "1": {
-                        "tokens_per_second": rate,
-                        "gpu_joules_per_token": (gpu_j / sum(counts))
-                        if (gpu_j and sum(counts))
-                        else None,
-                        "prompts": {"tokens": counts, "seconds": times},
                     }
-                },
+                    if not prompt.get("think", False):
+                        p_payload = _apply_thinking_off(p_payload, thinking_disable_kwargs)
+                    return _chat_stream_request(base, p_payload, timeout=600)
+
+                if ld == 1:
+                    recs = [_one_req(p) for p in batch]
+                else:
+                    with ThreadPoolExecutor(max_workers=ld) as pool:
+                        recs = list(pool.map(_one_req, batch))
+
+                wall_s = max(time.perf_counter() - t_wall0, 1e-9)
+                after_gpu = energy.gpu_counters()
+                gpu_j = (
+                    sum(a - b for a, b in zip(before_gpu, after_gpu)) / 1000.0
+                    if before_gpu and after_gpu
+                    else None
+                )
+                counts = [r["completion_tokens"] for r in recs]
+                times = [r["total_s"] for r in recs]
+                ttfts = [r["ttft_s"] for r in recs]
+                dec_times = [r["decode_s"] for r in recs]
+                prompt_toks = [r["prompt_tokens"] for r in recs]
+                cached_toks = [r["cached_tokens"] for r in recs]
+
+                tot_comp = sum(counts)
+                tot_prompt = sum(prompt_toks)
+                tot_cached = sum(cached_toks)
+                e2e_rate = tot_comp / (sum(times) if ld == 1 else wall_s)
+                tot_ttft = sum(ttfts)
+                tot_dec = sum(dec_times)
+                prefill_tps = (tot_prompt / tot_ttft) if (tot_prompt > 0 and tot_ttft > 0) else None
+                decode_tps = (max(0, tot_comp - len(recs)) / tot_dec) if (tot_dec > 1e-6 and tot_comp > len(recs)) else None
+
+                cache_hit_rate = (tot_cached / tot_prompt) if tot_prompt > 0 else 0.0
+                prom_rate = _read_prefix_cache_metric(base)
+                if prom_rate is not None:
+                    cache_hit_rate = max(cache_hit_rate, prom_rate)
+                contaminated = cache_hit_rate > PREFIX_CACHE_CONTAMINATION_THRESHOLD
+                if contaminated:
+                    any_contaminated = True
+
+                loads_out[str(ld)] = {
+                    "tokens_per_second": e2e_rate,
+                    "prefill_tokens_per_second": prefill_tps,
+                    "decode_tokens_per_second": decode_tps,
+                    "ttft_p50_s": _percentile(ttfts, 50),
+                    "ttft_p95_s": _percentile(ttfts, 95),
+                    "prefix_cache_hit_rate": round(cache_hit_rate, 4),
+                    "contaminated": contaminated,
+                    "gpu_joules_per_token": (gpu_j / tot_comp) if (gpu_j and tot_comp) else None,
+                    "prompts": {"tokens": counts, "seconds": times, "ttft_seconds": ttfts},
+                }
+
+            primary = loads_out[str(load_list[0])]
+            out.update(
+                tokens_per_second=primary["tokens_per_second"],
+                prefill_tokens_per_second=primary["prefill_tokens_per_second"],
+                decode_tokens_per_second=primary["decode_tokens_per_second"],
+                ttft_p50_s=primary["ttft_p50_s"],
+                ttft_p95_s=primary["ttft_p95_s"],
+                prefix_cache_hit_rate=primary["prefix_cache_hit_rate"],
+                contaminated=any_contaminated,
+                loads=loads_out,
             )
+
         if task:
             correct_chars: list[str] = []
             for t_item in task:
-                r = http(
-                    base,
-                    "/v1/chat/completions",
+                t_payload = _apply_thinking_off(
                     {
                         "model": served_id,
                         "messages": t_item["messages"],
                         "max_tokens": task_tokens,
                         "temperature": 0,
                     },
-                    timeout=600,
+                    thinking_disable_kwargs,
                 )
+                r = http(base, "/v1/chat/completions", t_payload, timeout=600)
                 reply = r["choices"][0]["message"].get("content") or ""
                 correct_chars.append("1" if local.score_reply(reply, t_item["answer"], "number") else "0")
             correct = "".join(correct_chars)
@@ -518,7 +754,8 @@ def _run_openai_server_plan(
     except Exception as exc:
         out["error"] = f"{type(exc).__name__}: {exc}"
     finally:
-        stop_server(proc)
+        if proc is not None:
+            stop_server(proc)
     return out
 
 
@@ -536,8 +773,25 @@ def _search_server(config: dict[str, Any], emit: Any) -> dict[str, Any]:
     plans: list[dict[str, Any]] = config["plans"]
     plan_by_label = {p["label"]: p for p in plans}
 
+    profile = inspect_model_dir(str(config.get("model", "")))
+    thinking_kwargs = (config.get("model_profile") or {}).get("thinking_disable_kwargs") or profile.thinking_disable_kwargs
+    search_loads = config.get("loads") or [1]
+    max_minutes = config.get("max_minutes")
+    deadline_ts = (began + float(max_minutes) * 60.0) if max_minutes is not None else None
+
     by: dict[str, dict[str, Any]] = {}
-    for p in plans:
+    skipped_budget: list[str] = []
+    for idx, p in enumerate(plans):
+        if deadline_ts is not None and idx > 0 and time.time() >= deadline_ts:
+            skipped_budget.append(p["label"])
+            by[p["label"]] = {
+                "name": p["label"],
+                "error": f"Skipped: --max-minutes ({max_minutes}) budget cap reached",
+                "args": p.get("server_args", []),
+                "env": p.get("env", {}),
+                "skipped_budget": True,
+            }
+            continue
         if p.get("eval_only") and not p.get("server_args"):
             by[p["label"]] = {
                 "name": p["label"],
@@ -549,7 +803,15 @@ def _search_server(config: dict[str, Any], emit: Any) -> dict[str, Any]:
         phase = "timing frontier settings" if p.get("frontier") else "timing public settings"
         emit({"event": "status", "stage": f"{p['label']}: timing", "phase": phase})
         r = _run_openai_server_plan(
-            engine, p, timing, [], config["new_tokens"], config["task_tokens"], emit
+            engine,
+            p,
+            timing,
+            [],
+            config["new_tokens"],
+            config["task_tokens"],
+            emit,
+            loads=search_loads,
+            thinking_disable_kwargs=thinking_kwargs,
         )
         by[p["label"]] = r
         emit({"event": "measurement", **{k: v for k, v in r.items() if k != "loads"}})
@@ -578,7 +840,14 @@ def _search_server(config: dict[str, Any], emit: Any) -> dict[str, Any]:
     emit({"event": "stage", "stage": f"grading {len(task)} tasks on {len(graded_names)} settings", "phase": "checking accuracy"})
     for gname in graded_names:
         gr = _run_openai_server_plan(
-            engine, plan_by_label[gname], [], task, config["new_tokens"], config["task_tokens"], emit
+            engine,
+            plan_by_label[gname],
+            [],
+            task,
+            config["new_tokens"],
+            config["task_tokens"],
+            emit,
+            thinking_disable_kwargs=thinking_kwargs,
         )
         by[gname].update(
             accuracy=gr.get("accuracy"),
@@ -705,6 +974,8 @@ def screen(
             else f"your requests from {traffic}"
         )
     )
+    if any(r.get("contaminated") for r in report["results"]):
+        lines.append("  WARNING  Prefix-cache contamination detected (>1% cached prompt tokens) on cold timing.")
     if versus["vs_best_public"] < 1.02:
         lines.append("  Your stock setup is already about the best here.")
     return "\n".join(lines)
@@ -834,12 +1105,18 @@ def run_asap(args: argparse.Namespace) -> int:
         engine = found["engines"][0] if found["engines"] else "vllm"
         host_args = shlex.split(args.server_args) if args.server_args else []
         use_frontier = not bool(getattr(args, "no_frontier", False))
+        lossless_only = bool(getattr(args, "lossless", False))
+        decisive_first = bool(getattr(args, "decisive_first", False))
+        no_prefix_cache = bool(getattr(args, "no_prefix_cache", False))
         opt_plan = build_optimization_plan(
             str(model),
             engine=engine,
             context_length=max(8192, long_tokens + 512),
             prompt_tokens=long_tokens,
             use_frontier=use_frontier,
+            lossless_only=lossless_only,
+            decisive_first=decisive_first,
+            disable_prefix_caching=no_prefix_cache,
             host_args=host_args,
         )
         has_frontier = any(p.get("frontier") for p in opt_plan["plans"])
@@ -853,6 +1130,10 @@ def run_asap(args: argparse.Namespace) -> int:
             "new_tokens": 128,
             "task_tokens": 256,
             "loads": [int(n) for n in args.loads.split(",")],
+            "lossless_only": lossless_only,
+            "decisive_first": decisive_first,
+            "max_minutes": getattr(args, "max_minutes", None),
+            "model_profile": opt_plan["model_profile"],
             "plugin": opt_plan["plugin"],
             "plans": opt_plan["plans"],
             "frontier_hint": opt_plan["frontier_hint"],

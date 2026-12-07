@@ -19,6 +19,7 @@ from openkestrel.plugins import (
 PUBLIC_STOCK_BACKENDS: frozenset[str] = frozenset({"FLASHINFER", "TRITON_ATTN", "FLASH_ATTN"})
 PUBLIC_QUANTIZATIONS: frozenset[str] = frozenset({"fp8", "awq", "gptq", "bitsandbytes", "compressed-tensors"})
 PUBLIC_KV_DTYPES: frozenset[str] = frozenset({"auto", "fp8", "fp8_e4m3", "fp8_e5m2"})
+PUBLIC_SPEC_METHODS: frozenset[str] = frozenset({"ngram", "mtp", "dspark", "draft_model", "dflash", "eagle", "eagle3"})
 
 
 def _validate_public_settings(settings: dict[str, Any]) -> None:
@@ -37,6 +38,16 @@ def _validate_public_settings(settings: dict[str, Any]) -> None:
         kv = settings["kv_cache_dtype"]
         if kv not in PUBLIC_KV_DTYPES:
             raise ValueError(f"Unsupported kv_cache_dtype {kv!r}")
+    if "speculative" in settings:
+        sp = settings["speculative"]
+        if not isinstance(sp, dict):
+            raise ValueError("speculative setting must be a JSON object")
+        method = str(sp.get("method", ""))
+        if method and method not in PUBLIC_SPEC_METHODS:
+            raise ValueError(
+                f"Unsupported public speculative method {method!r}; "
+                f"allowed: {sorted(PUBLIC_SPEC_METHODS)}"
+            )
 
 
 def server_args(
@@ -59,6 +70,12 @@ def server_args(
         args += ["--quantization", str(s["quantization"])]
     if "context_length" in s and not any(a.split("=")[0] == "--max-model-len" for a in host):
         args += ["--max-model-len", str(int(s["context_length"]))]
+    if "max_num_batched_tokens" in s and not any(
+        a.split("=")[0] == "--max-num-batched-tokens" for a in host
+    ):
+        args += ["--max-num-batched-tokens", str(int(s["max_num_batched_tokens"]))]
+    if s.get("enable_prefix_caching") is False and "--no-enable-prefix-caching" not in host:
+        args += ["--no-enable-prefix-caching"]
     if "speculative" in s:
         args += ["--speculative-config", json.dumps(s["speculative"], sort_keys=True)]
     if "kv_cache_dtype" in s:

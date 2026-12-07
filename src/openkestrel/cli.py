@@ -232,6 +232,9 @@ def _cmd_optimize(args: argparse.Namespace) -> int:
             include_mtp=args.mtp,
             public_drafter=args.drafter,
             use_frontier=not args.no_frontier,
+            lossless_only=bool(getattr(args, "lossless", False)),
+            decisive_first=bool(getattr(args, "decisive_first", False)),
+            disable_prefix_caching=bool(getattr(args, "no_prefix_cache", False)),
             plugin=plugin,
         )
     except (LicenseRequiredError, ValueError) as exc:
@@ -411,6 +414,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_opt.add_argument("--mtp", action="store_true")
     p_opt.add_argument("--drafter", default=None)
     p_opt.add_argument("--no-frontier", action="store_true")
+    p_opt.add_argument("--lossless", action="store_true", help="Restrict candidates strictly to mathematically lossless optimizations")
+    p_opt.add_argument("--decisive-first", action="store_true", help="Order baseline + strongest candidate + swap-control first")
+    p_opt.add_argument("--no-prefix-cache", action="store_true", help="Disable engine prefix caching for uncontaminated cold timing")
     p_opt.add_argument("--export-recipe", default=None, help="Export serving recipe for a candidate label/id")
     p_opt.add_argument("--plan-json", default=None, help="Export serving recipe from a custom plan JSON file")
     p_opt.add_argument("--json", action="store_true")
@@ -442,6 +448,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_asap.add_argument("--loads", default="1,16", help="Comma-separated concurrency levels for GPU servers")
     p_asap.add_argument("--server-args", default="", help="Extra stock server flags to preserve")
     p_asap.add_argument("--no-frontier", action="store_true", help="Benchmark public serving settings only")
+    p_asap.add_argument("--lossless", action="store_true", help="Restrict search strictly to mathematically lossless optimizations")
+    p_asap.add_argument("--decisive-first", action="store_true", help="Run baseline and decisive candidate first before secondary plans")
+    p_asap.add_argument("--no-prefix-cache", action="store_true", help="Disable engine prefix caching to prevent cold-benchmark contamination")
+    p_asap.add_argument("--max-minutes", type=float, default=None, help="Hard wall-clock budget cap in minutes before stopping new plans")
     p_asap.set_defaults(func=_cmd_asap)
 
     p_llm = sub.add_parser("llm", help="LLM serving utilities (serve, capture, certificate)")
