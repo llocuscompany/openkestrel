@@ -1,4 +1,6 @@
-"""Public serving engine adapters for OpenKestrel."""
+"""Open-source inference engine adapters for OpenKestrel."""
+from . import basalt, llamacpp, ollama, sglang, trtllm, vllm
 
-SUPPORTED_ENGINES = ("vllm", "sglang", "ollama", "trtllm")
-__all__ = ["SUPPORTED_ENGINES"]
+SUPPORTED_ENGINES: tuple[str, ...] = ("vllm", "sglang", "ollama", "trtllm", "llamacpp", "basalt")
+
+__all__ = ["SUPPORTED_ENGINES", "basalt", "llamacpp", "ollama", "sglang", "trtllm", "vllm"]
