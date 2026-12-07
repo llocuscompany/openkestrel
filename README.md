@@ -3,7 +3,7 @@
 ![License: Apache-2.0](https://img.shields.io/badge/license-Apache%202.0-15803d?style=flat-square&labelColor=102519)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-16a34a?style=flat-square&labelColor=102519)
 ![Zero Dependencies](https://img.shields.io/badge/deps-zero-22c55e?style=flat-square&labelColor=102519)
-![Engines](https://img.shields.io/badge/engines-Ollama%20%C2%B7%20vLLM%20%C2%B7%20SGLang%20%C2%B7%20TRT--LLM-047857?style=flat-square&labelColor=102519)
+![Engines](https://img.shields.io/badge/engines-Ollama%20%C2%B7%20vLLM%20%C2%B7%20SGLang%20%C2%B7%20TRT--LLM%20%C2%B7%20llama.cpp%20%C2%B7%20Basalt-047857?style=flat-square&labelColor=102519)
 
 **Kestrel** is the open-source AI serving optimizer and statistical accuracy certifier from **[llocus](https://llocus.cc)** — the frontier AI optimization lab.
 
@@ -57,10 +57,14 @@ kestrel asap qwen3-0.6b --traffic standard --quick --details
 kestrel llm serve .kestrel/asap
 ```
 
-On a GPU host running **vLLM** or **SGLang**:
+On a GPU host running **vLLM**, **SGLang**, **llama.cpp**, or **Basalt**:
 
 ```bash
+# Standard search with streaming TTFT/TPOT telemetry and prefix-cache contamination guards
 kestrel asap /path/to/model --traffic standard --quick --details
+
+# Strictly lossless mode (zero lossy weight/KV quantization), decisive candidate first, 30-min cap
+kestrel asap /path/to/model --lossless --decisive-first --no-prefix-cache --max-minutes 30
 ```
 
 Out of the box (Apache-2.0), `kestrel asap` benchmarks public stock settings. If you install an optional licensed **Kestrel Frontier** plugin (`kestrel login <token>`), the exact same `kestrel asap` and `kestrel optimize` commands automatically include llocus's frontier long-context primitives (pass `--no-frontier` at any time to compare public baselines only).
@@ -85,7 +89,10 @@ kestrel asap qwen3-0.6b --traffic traffic.jsonl
 | Stack | Public stock settings evaluated | Kernel-swap noise floor |
 | --- | --- | --- |
 | **Ollama** (CPU / iGPU / GPU) | Defaults, your existing `OLLAMA_*` env, CPU vs. Vulkan vs. hybrid GPU-prefill, P-core thread pinning, flash attention, `num_batch=1024`, stock `ngram-mod` & `draft-mtp` speculation, and top combinations | Same weights across stock devices (GPU vs. CPU or CPU vs. Vulkan) |
-| **vLLM / SGLang** (GPU) | BF16 baseline, FP8 weights + FP8 KV cache, stock attention backend swap (`FLASHINFER` vs. `TRITON_ATTN`), INT4 quantization, and stock speculative decoding *(plus licensed Kestrel Frontier kernels when installed)* | Same weights across stock attention backends |
+| **vLLM / SGLang** (GPU) | BF16/native baseline (auto-preserves pre-quantized NVFP4/FP8/AWQ checkpoints & multimodal BF16 towers), FP8 + FP8 KV, stock attention swap (`FLASHINFER` vs. `TRITON_ATTN`), chunked prefill (`max_num_batched_tokens`), and speculative decoding (`ngram`, `mtp`, `dspark`, `dflash`/draft models). Pass `--lossless` to exclude all quantization. | Same weights across stock attention backends |
+| **llama.cpp / Basalt** | Flash attention, batch/ubatch tuning, optional Q8 KV cache (excluded under `--lossless`), chat sessions | Paired accuracy against baseline |
+
+**Built-in measurement integrity:** GPU server runs use SSE streaming to separate `TTFT (p50/p95)`, `prefill tok/s`, and `decode tok/s`, allocate disjoint unseen prompts across concurrency loads, auto-apply template-specific thinking-off kwargs (`enable_thinking`, `reasoning_effort`, `reasoning_strength`), and flag any cold benchmark with `>1%` prefix-cache hits.
 
 On Linux hosts with **RAPL** or **NVML**, Kestrel also records processor and GPU joules per token alongside throughput and latency.
 
@@ -144,7 +151,7 @@ kestrel optimize --model meta-llama/Llama-3.1-8B-Instruct --export-recipe vllm:f
 | Command | Purpose |
 | --- | --- |
 | `kestrel asap [model]` | Detect stack, benchmark settings, certify accuracy, write HTML certificates |
-| `kestrel optimize --model <id>` | Generate serving plans and export recipes (`vllm`, `sglang`, `ollama`, `trtllm`) |
+| `kestrel optimize --model <id>` | Generate serving plans and export recipes (`vllm`, `sglang`, `ollama`, `trtllm`, `llamacpp`, `basalt`) |
 | `kestrel certify` | Compute exact sequential swap-control harm-rate thresholds and verdicts |
 | `kestrel llm serve <work>` | Launch or install the certified winning setup from a `kestrel asap` run |
 | `kestrel llm capture <upstream>` | Loopback HTTP proxy that records live requests to JSONL |
