@@ -71,15 +71,29 @@ Out of the box (Apache-2.0), `kestrel asap` benchmarks public stock settings. If
 
 ### Use your real traffic
 
-Synthetic mixes are fine for a smoke test, but real prompts reveal real bottlenecks. Capture 15 minutes of live traffic through a transparent loopback proxy without touching your model server:
+Synthetic mixes are fine for a smoke test, but real prompts reveal real bottlenecks. Capture 15 minutes of live traffic through a transparent loopback proxy without touching your model server, profile it offline, and replay it:
 
 ```bash
 # Built into kestrel asap (listens on http://127.0.0.1:8001)
 kestrel asap qwen3-0.6b --traffic record
 
-# Or record standalone and replay the JSONL capture later
+# Or record standalone, diagnose workload regime & prefix reuse, then replay
 kestrel llm capture http://127.0.0.1:11434 --port 8001 --out traffic.jsonl --minutes 15
+kestrel diagnose traffic.jsonl
 kestrel asap qwen3-0.6b --traffic traffic.jsonl
+```
+
+### Offline traffic & prefix-cache diagnostics (`kestrel diagnose`)
+
+Before changing serving flags, `kestrel diagnose <capture.jsonl>` profiles any OpenAI-compatible JSONL capture offline using pure stdlib (zero dependencies, zero model calls):
+
+- **Prompt & output distributions:** `min`, `p50`, `p90`, `p95`, `max`, `mean`, `>=16k` / `>=32k` long-context shares, and prefill-to-decode ratio.
+- **Block-chained LRU Automatic Prefix Caching (APC) simulation:** models paged KV prefix reuse (`--block-size 16`, `--cache-tokens 262144`) and reports overall & warm-turn hit rates, cache evictions, and multi-turn continuation chain depth.
+- **Workload regime classification:** categorizes traffic as `short_context`, `sticky_multiturn_cached`, `decode_heavy_long_context`, or `dynamic_long_context`, with concrete engine recommendations (e.g., when stock prefix caching already wins vs. when decode tuning or prefill acceleration matters).
+
+```bash
+kestrel diagnose traffic.jsonl --block-size 16 --cache-tokens 262144
+kestrel diagnose traffic.jsonl --json
 ```
 
 ---
@@ -106,16 +120,18 @@ Running the **exact same weights** on a different stock device or attention back
 - **Swap control:** identical weights on another stock device or attention backend.
 - **Candidate:** a faster configuration being tested.
 
-Every arm answers the same paired tasks. A candidate earns a **PASS** certificate (written as a self-contained HTML file) only when it evaluates at least 200 paired tasks, harms no more tasks than the stock kernel swap, and achieves a mean score at least as high. If the fastest setting fails certification, Kestrel falls back to the fastest setting that passed — or leaves your existing setup untouched.
+Every arm answers the same paired tasks. Kestrel computes **exact Wilson 95% confidence intervals** on conditional and unconditional harm rates, **exact two-sided McNemar p-values**, **paired net-delta 95% CIs**, and enforces a **baseline floor-effect guard** (`--min-baseline-rate` / `--min-baseline-mean`, default `0.20`) so tasks where the baseline itself fails cannot spuriously certify with zero harms.
 
-Run certification tools standalone at any time:
+A candidate earns a **PASS** certificate (written as a self-contained HTML file) only when it evaluates at least 200 paired tasks, passes the baseline floor guard, harms no more tasks than the stock kernel swap, and achieves a mean score at least as high. If the fastest setting fails certification, Kestrel falls back to the fastest setting that passed — or leaves your existing setup untouched.
+
+Run certification tools standalone at any time (supports built-in families `grasshopper`, `vole`, `retrieval`, `aggregation`, `summarization`, and `multidoc`):
 
 ```bash
 # Exact sequential harm-rate thresholds: P(certify | harm >= alpha) <= delta
 kestrel certify --family grasshopper --n 40 --alpha 0.05 --delta 0.05
 
-# Evaluate paired outcomes from JSON (baseline_pass / candidate_pass)
-kestrel certify --family vole --n 40 --outcomes-json outcomes.json --json
+# Evaluate paired outcomes from JSON (baseline_pass / candidate_pass) with Wilson CIs, McNemar p, & floor guard
+kestrel certify --family summarization --n 40 --outcomes-json outcomes.json --min-baseline-rate 0.20 --json
 
 # Render a standalone HTML accuracy certificate from task JSONL files
 kestrel llm certificate \
@@ -124,6 +140,7 @@ kestrel llm certificate \
   --candidate cand.jsonl \
   --setting "FP8 KV cache" \
   --model "Llama-3.1-8B-Instruct" \
+  --min-baseline-mean 0.20 \
   --out certificate.html
 ```
 
@@ -150,12 +167,13 @@ kestrel optimize --model meta-llama/Llama-3.1-8B-Instruct --export-recipe vllm:f
 
 | Command | Purpose |
 | --- | --- |
+| `kestrel diagnose <capture.jsonl>` | Offline traffic & block-chained LRU prefix-cache profiler with workload regime verdict |
 | `kestrel asap [model]` | Detect stack, benchmark settings, certify accuracy, write HTML certificates |
 | `kestrel optimize --model <id>` | Generate serving plans and export recipes (`vllm`, `sglang`, `ollama`, `trtllm`, `llamacpp`, `basalt`) |
-| `kestrel certify` | Compute exact sequential swap-control harm-rate thresholds and verdicts |
+| `kestrel certify` | Sequential swap-control harm thresholds, Wilson 95% CIs, exact McNemar p-values, and floor-effect guard |
 | `kestrel llm serve <work>` | Launch or install the certified winning setup from a `kestrel asap` run |
 | `kestrel llm capture <upstream>` | Loopback HTTP proxy that records live requests to JSONL |
-| `kestrel llm certificate` | Score task JSONLs against a swap control and emit an HTML certificate |
+| `kestrel llm certificate` | Score task JSONLs against a swap control with Wilson CIs / McNemar p and emit an HTML certificate |
 | `kestrel status` | Show version, local machine ID, supported engines, and installed plugins |
 | `kestrel plugins` | List plugins discovered via the `openkestrel.plugins` entry-point group |
 | `kestrel login` / `logout` / `license` | Store or remove a Kestrel Frontier license token (`0600` local file) |

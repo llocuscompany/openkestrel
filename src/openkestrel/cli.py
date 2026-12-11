@@ -19,9 +19,11 @@ from openkestrel.licensing import (
 )
 from openkestrel.llm import asap as llm_asap
 from openkestrel.llm import certificate as llm_certificate
+from openkestrel.llm import diagnose as llm_diagnose
 from openkestrel.llm.adapters import SUPPORTED_ENGINES
 from openkestrel.llm.core import Plan, digest_json
 from openkestrel.llm.harm_test import (
+    DEFAULT_MIN_BASELINE_RATE,
     PUBLIC_CERT_FAMILIES,
     certify_swap_control,
     thresholds,
@@ -296,16 +298,32 @@ def _cmd_certify(args: argparse.Namespace) -> int:
                 n=args.n,
                 alpha=args.alpha,
                 delta=args.delta,
+                min_baseline_rate=args.min_baseline_rate,
             )
         except (KeyError, TypeError, ValueError) as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 2
         d = res.to_dict()
-        verdict_str = "CERTIFIED" if res.certified is True else ("REJECTED" if res.certified is False else "INCONCLUSIVE")
-        _emit(d, args.json, [
+        verdict_str = (
+            "REJECTED (BASELINE FLOOR)"
+            if res.floor_warning
+            else "CERTIFIED"
+            if res.certified is True
+            else ("REJECTED" if res.certified is False else "INCONCLUSIVE")
+        )
+        ci_lo, ci_hi = res.conditional_harm_95ci
+        d_lo, d_hi = res.net_delta_95ci
+        lines = [
             f"Swap-control certification ({res.family}): {verdict_str}",
-            f"  Evaluated: {res.n_evaluated}/{res.n_planned}, harms={res.harms}, looks={list(res.looks)}, cuts={list(res.cuts)}",
-        ])
+            f"  Evaluated:  {res.n_evaluated}/{res.n_planned}, base={res.baseline_passed}/{res.n_evaluated} ({res.baseline_rate * 100:.1f}%), cand={res.candidate_passed}/{res.n_evaluated} ({res.candidate_rate * 100:.1f}%)",
+            f"  Paired:     helped=+{res.helped}, harms=-{res.harms}, delta={res.net_delta * 100:+.2f}pp (95% CI [{d_lo * 100:+.2f}, {d_hi * 100:+.2f}]pp), McNemar p={res.mcnemar_p:.4f}",
+            f"  Cond. harm: {res.conditional_harm_rate * 100:.2f}% (95% Wilson CI [{ci_lo * 100:.2f}%, {ci_hi * 100:.2f}%]), looks={list(res.looks)}, cuts={list(res.cuts)}",
+        ]
+        if res.floor_warning:
+            lines.append(
+                f"  Warning:    baseline pass rate ({res.baseline_rate * 100:.1f}%) is below --min-baseline-rate ({res.min_baseline_rate * 100:.1f}%); floor-effect tasks cannot certify."
+            )
+        _emit(d, args.json, lines)
         return 0 if res.certified is True else 1
 
     at = (args.n // 2, args.n) if args.n >= 2 else (args.n,)
@@ -329,6 +347,45 @@ def _cmd_certify(args: argparse.Namespace) -> int:
     ])
     return 0
 
+
+def _cmd_diagnose(args: argparse.Namespace) -> int:
+    try:
+        report = llm_diagnose.diagnose_file(
+            args.capture,
+            block_size=args.block_size,
+            cache_tokens=args.cache_tokens,
+            long_threshold=args.long_threshold,
+            tokenizer_path=args.tokenizer,
+        )
+    except (OSError, ValueError, ImportError) as exc:
+        print(f"Error diagnosing {args.capture}: {exc}", file=sys.stderr)
+        return 2
+
+    pt = report["prompt_tokens"]
+    ot = report["output_tokens"]
+    pc = report["prefix_cache"]
+    ss = report["sessions"]
+    diag = report["diagnosis"]
+
+    out_desc = (
+        f"p50={ot['p50']:.0f}, p95={ot['p95']:.0f} (n={ot['count']}, sources={ot['sources']})"
+        if ot.get("count", 0) > 0
+        else "not logged in capture"
+    )
+    lines = [
+        f"Kestrel traffic diagnosis: {report['source']} ({report['requests']} requests)",
+        f"  Regime:       {diag['regime']} (prompt_pruning_fit={diag['prompt_pruning_fit']})",
+        f"  Prompt toks:  p50={pt['p50']:.0f}, p95={pt['p95']:.0f}, max={pt['max']:.0f} (mean={pt['mean']:.0f}, >=16k: {pt['share_ge_16k'] * 100:.1f}%)",
+        f"  Output toks:  {out_desc}",
+        f"  Prefix cache: hit_rate={pc['hit_rate'] * 100:.1f}% (warm={pc['warm_hit_rate'] * 100:.1f}%, >=50% cached reqs={pc['share_requests_ge_50pct_cached'] * 100:.1f}%, block={report['simulation']['block_size']}t)",
+        f"  Sessions:     mean_user_turns={ss['mean_user_turns']:.2f}, max_chain_depth={ss['max_prefix_chain_depth']}",
+        f"  Summary:      {diag['summary']}",
+        "  Recommendations:",
+    ]
+    for rec in diag["recommendations"]:
+        lines.append(f"    - {rec}")
+    _emit(report, args.json, lines)
+    return 0
 
 
 def _cmd_asap(args: argparse.Namespace) -> int:
@@ -354,6 +411,7 @@ def _cmd_llm_certificate(args: argparse.Namespace) -> int:
         _load(args.swap),
         _load(args.candidate),
         min_tasks=args.min_tasks,
+        min_baseline_mean=args.min_baseline_mean,
     )
     if args.out is not None:
         html_doc = llm_certificate.render(
@@ -366,12 +424,18 @@ def _cmd_llm_certificate(args: argparse.Namespace) -> int:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(html_doc, encoding="utf-8")
     verdict = "PASS" if cert["passed"] else "FAIL"
+    c = cert["candidate"]
+    c_ci = c["harm_rate_95ci"]
     lines = [
         f"Accuracy certificate ({args.setting}): {verdict}",
         f"  Paired tasks: {cert['tasks']}, reference mean={cert['reference_mean']:.3f}",
         f"  Swap noise floor: harmed={cert['swap']['harmed']}, helped={cert['swap']['helped']}, mean={cert['swap']['mean']:.3f}",
-        f"  Candidate:        harmed={cert['candidate']['harmed']}, helped={cert['candidate']['helped']}, mean={cert['candidate']['mean']:.3f}",
+        f"  Candidate:        harmed={c['harmed']} ({c['harm_rate'] * 100:.2f}%, 95% CI [{c_ci[0] * 100:.2f}%, {c_ci[1] * 100:.2f}%]), helped={c['helped']}, McNemar p={c['mcnemar_p']:.4f}, mean={c['mean']:.3f}",
     ]
+    if cert.get("floor_warning"):
+        lines.append(
+            f"  Floor warning:    reference mean ({cert['reference_mean']:.3f}) is below {cert['min_baseline_mean']:.2f}"
+        )
     if args.out is not None:
         lines.append(f"  HTML written: {args.out}")
     _emit(cert, args.json, lines)
@@ -427,9 +491,46 @@ def build_parser() -> argparse.ArgumentParser:
     p_cert.add_argument("--n", type=int, default=40)
     p_cert.add_argument("--alpha", type=float, default=0.05)
     p_cert.add_argument("--delta", type=float, default=0.05)
+    p_cert.add_argument(
+        "--min-baseline-rate",
+        type=float,
+        default=DEFAULT_MIN_BASELINE_RATE,
+        help="Reject certification when baseline pass rate falls below this floor (default: 0.20)",
+    )
     p_cert.add_argument("--outcomes-json", default=None)
     p_cert.add_argument("--json", action="store_true")
     p_cert.set_defaults(func=_cmd_certify)
+
+    p_diag = sub.add_parser(
+        "diagnose",
+        help="Profile captured JSONL traffic for prefix-cache hit rate, prompt/output lengths, and serving regime",
+    )
+    p_diag.add_argument("capture", type=Path, help="Path to OpenAI-compatible JSONL traffic capture")
+    p_diag.add_argument(
+        "--block-size",
+        type=int,
+        default=llm_diagnose.DEFAULT_BLOCK_SIZE,
+        help="Simulated prefix-cache block size in tokens (default: 16)",
+    )
+    p_diag.add_argument(
+        "--cache-tokens",
+        type=int,
+        default=llm_diagnose.DEFAULT_CACHE_TOKENS,
+        help="Simulated LRU prefix-cache capacity in tokens; 0 for unlimited (default: 262144)",
+    )
+    p_diag.add_argument(
+        "--long-threshold",
+        type=int,
+        default=llm_diagnose.DEFAULT_LONG_THRESHOLD,
+        help="Prompt token threshold for long-context regime classification (default: 16384)",
+    )
+    p_diag.add_argument(
+        "--tokenizer",
+        default=None,
+        help="Optional local tokenizer.json path for exact BPE token counts (requires tokenizers package)",
+    )
+    p_diag.add_argument("--json", action="store_true")
+    p_diag.set_defaults(func=_cmd_diagnose)
 
     p_asap = sub.add_parser(
         "asap",
@@ -479,6 +580,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_llm_cert.add_argument("--hardware", default="", help="Hardware description for HTML certificate")
     p_llm_cert.add_argument("--tasks", default="", help="Task suite description for HTML certificate")
     p_llm_cert.add_argument("--min-tasks", type=int, default=llm_certificate.MIN_TASKS)
+    p_llm_cert.add_argument(
+        "--min-baseline-mean",
+        type=float,
+        default=DEFAULT_MIN_BASELINE_RATE,
+        help="Reject certificate when reference mean falls below this floor (default: 0.20)",
+    )
     p_llm_cert.add_argument("--out", type=Path, default=None, help="Optional HTML output path")
     p_llm_cert.add_argument("--json", action="store_true")
     p_llm_cert.set_defaults(func=_cmd_llm_certificate)

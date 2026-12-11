@@ -4,12 +4,31 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "openkestrel"
-version = "0.1.0"
-description = "Open-source LLM serving optimizer and statistical swap-control certification toolkit"
+version = "0.2.0"
+description = "Open-source LLM serving optimizer, prefix-cache traffic profiler, and statistical swap-control certification toolkit"
 readme = "README.md"
 license = { text = "Apache-2.0" }
+authors = [{ name = "llocus" }]
 requires-python = ">=3.10"
 dependencies = []
+keywords = ["llm", "inference", "vllm", "sglang", "ollama", "benchmark", "prefix-caching", "certification"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[project.urls]
+Homepage = "https://llocus.cc/kestrel"
+Repository = "https://github.com/llocuscompany/openkestrel"
+Issues = "https://github.com/llocuscompany/openkestrel/issues"
 
 [project.scripts]
 kestrel = "openkestrel.cli:main"
