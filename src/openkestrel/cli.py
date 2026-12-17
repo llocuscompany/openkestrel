@@ -378,14 +378,45 @@ def _cmd_diagnose(args: argparse.Namespace) -> int:
         f"  Prompt toks:  p50={pt['p50']:.0f}, p95={pt['p95']:.0f}, max={pt['max']:.0f} (mean={pt['mean']:.0f}, >=16k: {pt['share_ge_16k'] * 100:.1f}%)",
         f"  Output toks:  {out_desc}",
         f"  Prefix cache: hit_rate={pc['hit_rate'] * 100:.1f}% (warm={pc['warm_hit_rate'] * 100:.1f}%, >=50% cached reqs={pc['share_requests_ge_50pct_cached'] * 100:.1f}%, block={report['simulation']['block_size']}t)",
-        f"  Sessions:     mean_user_turns={ss['mean_user_turns']:.2f}, max_chain_depth={ss['max_prefix_chain_depth']}",
-        f"  Summary:      {diag['summary']}",
-        "  Recommendations:",
     ]
+    lines.extend(_diagnose_breaker_lines(report))
+    lines.extend(
+        [
+            f"  Sessions:     mean_user_turns={ss['mean_user_turns']:.2f}, max_chain_depth={ss['max_prefix_chain_depth']}",
+            f"  Summary:      {diag['summary']}",
+            "  Recommendations:",
+        ]
+    )
     for rec in diag["recommendations"]:
         lines.append(f"    - {rec}")
     _emit(report, args.json, lines)
     return 0
+
+
+def _diagnose_breaker_lines(report: dict[str, Any]) -> list[str]:
+    """Render the near-miss prefix-breaker summary for `kestrel diagnose`."""
+    pb = report.get("prefix_breakers")
+    if not pb:
+        return []
+    events = int(pb["requests_with_recoverable_breaks"])
+    if not events:
+        return ["  Breakers:     none (no early volatile span resets a shared prefix)"]
+    ranked_segments = sorted(pb["by_segment"].items(), key=lambda item: (-item[1], item[0]))
+    segment_desc = ", ".join(f"{seg} x{count}" for seg, count in ranked_segments[:3])
+    lines = [
+        f"  Breakers:     {events}/{report['requests']} reqs lose reuse on an early volatile span ({segment_desc}); "
+        f"recoverable {pb['recoverable_tokens']:,} tok ({pb['recoverable_share_of_prompt_tokens'] * 100:.1f}%), "
+        f"projected hit_rate={pb['projected_hit_rate'] * 100:.1f}%"
+    ]
+    for event in pb["top"][:3]:
+        change = event["change"]
+        lines.append(
+            f"    - req {event['request_index'] + 1}, token {event['token_index']}, {event['segment']}: "
+            f"\"{change['before']}\" -> \"{change['after']}\" ({event['recoverable_tokens']:,} tok, {event['kind']})"
+        )
+    if pb.get("top"):
+        lines.append(f"    Fix: {pb['top'][0]['hint']}")
+    return lines
 
 
 def _cmd_asap(args: argparse.Namespace) -> int:

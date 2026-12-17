@@ -331,10 +331,13 @@ def _progress(event: dict[str, Any]) -> None:
         if details and rate:
             reads = event.get("prefill_tokens_per_second")
             writes = event.get("decode_tokens_per_second")
+            reads_str = f"{reads:.0f}" if reads else "-"
+            writes_str = f"{writes:.1f}" if writes else "-"
+            ratio_str = f"{rate / _run['first'][0]:.2f}x"
             say(
-                f"  {rate:>8.1f}  {f'{reads:.0f}' if reads else '-':>7}  "
-                f"{f'{writes:.1f}' if writes else '-':>8}  "
-                f"{f'{rate / _run['first'][0]:.2f}x':>8}  {local.described(event['name'])}"
+                f"  {rate:>8.1f}  {reads_str:>7}  "
+                f"{writes_str:>8}  "
+                f"{ratio_str:>8}  {local.described(event['name'])}"
             )
         elif details and "error" in event:
             say(

@@ -90,6 +90,7 @@ Before changing serving flags, `kestrel diagnose <capture.jsonl>` profiles any O
 - **Prompt & output distributions:** `min`, `p50`, `p90`, `p95`, `max`, `mean`, `>=16k` / `>=32k` long-context shares, and prefill-to-decode ratio.
 - **Block-chained LRU Automatic Prefix Caching (APC) simulation:** models paged KV prefix reuse (`--block-size 16`, `--cache-tokens 262144`) and reports overall & warm-turn hit rates, cache evictions, and multi-turn continuation chain depth.
 - **Workload regime classification:** categorizes traffic as `short_context`, `sticky_multiturn_cached`, `decode_heavy_long_context`, or `dynamic_long_context`, with concrete engine recommendations (e.g., when stock prefix caching already wins vs. when decode tuning or prefill acceleration matters).
+- **Near-miss prefix breakers.** When a changed value interrupts prefix reuse, `diagnose` reports the message or tools block, token offset, a pattern-masked snippet, and a suggested fix. See `prefix_breakers` in `--json` for the full estimate. By default, the detector looks up to 64 tokens ahead within the changed part for at least 64 matching tokens. It can also recognize longer permutations of the same tool schemas. Moving a value counts only the shared prefix and matching tail. Normalizing case also counts tokens that become identical. Both estimates count whole cache blocks and subtract existing hits. The simulated hit rate stays unchanged.
 
 ```bash
 kestrel diagnose traffic.jsonl --block-size 16 --cache-tokens 262144
@@ -167,7 +168,7 @@ kestrel optimize --model meta-llama/Llama-3.1-8B-Instruct --export-recipe vllm:f
 
 | Command | Purpose |
 | --- | --- |
-| `kestrel diagnose <capture.jsonl>` | Offline traffic & block-chained LRU prefix-cache profiler with workload regime verdict |
+| `kestrel diagnose <capture.jsonl>` | Offline traffic & block-chained LRU prefix-cache profiler with workload regime verdict and near-miss prefix-breaker root cause |
 | `kestrel asap [model]` | Detect stack, benchmark settings, certify accuracy, write HTML certificates |
 | `kestrel optimize --model <id>` | Generate serving plans and export recipes (`vllm`, `sglang`, `ollama`, `trtllm`, `llamacpp`, `basalt`) |
 | `kestrel certify` | Sequential swap-control harm thresholds, Wilson 95% CIs, exact McNemar p-values, and floor-effect guard |
