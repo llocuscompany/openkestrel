@@ -1,8 +1,9 @@
-"""Public vLLM adapter for OpenKestrel (BF16, FP8, FP8 KV, FlashInfer/Triton, INT4, speculative).
+"""Public vLLM adapter for OpenKestrel (Zero Weight Mutation compliant).
 
-Zero proprietary frontier code lives here. Any plan carrying reserved frontier
-settings is rejected unless an active, cryptographically licensed FrontierPlugin
-owns and authorizes it.
+Operates strictly on unmodified upstream checkpoints: attention backend swaps
+(FLASHINFER/TRITON_ATTN/FLASH_ATTN), chunked prefill, exact speculative decoding,
+and explicit user-visible runtime KV-cache precision (kv_cache_dtype).
+Load-time or offline weight quantization/re-quantization is strictly forbidden.
 """
 from __future__ import annotations
 
@@ -17,12 +18,27 @@ from openkestrel.plugins import (
 )
 
 PUBLIC_STOCK_BACKENDS: frozenset[str] = frozenset({"FLASHINFER", "TRITON_ATTN", "FLASH_ATTN"})
-PUBLIC_QUANTIZATIONS: frozenset[str] = frozenset({"fp8", "awq", "gptq", "bitsandbytes", "compressed-tensors"})
 PUBLIC_KV_DTYPES: frozenset[str] = frozenset({"auto", "fp8", "fp8_e4m3", "fp8_e5m2"})
 PUBLIC_SPEC_METHODS: frozenset[str] = frozenset({"ngram", "mtp", "dspark", "draft_model", "dflash", "eagle", "eagle3"})
+FORBIDDEN_WEIGHT_MUTATION_KEYS: frozenset[str] = frozenset({
+    "quantization",
+    "quantize",
+    "requantize",
+    "prune",
+    "hot_vocab_prune",
+    "expert_drop",
+    "layer_prune",
+})
 
 
 def _validate_public_settings(settings: dict[str, Any]) -> None:
+    for bad in FORBIDDEN_WEIGHT_MUTATION_KEYS:
+        if bad in settings and settings[bad] is not None:
+            raise ValueError(
+                f"Zero Weight Mutation invariant violation: setting {bad!r} is forbidden. "
+                "Kestrel never modifies, re-quantizes, or prunes upstream weights; "
+                "pass an unmodified official upstream checkpoint instead."
+            )
     if "stock_backend" in settings:
         backend = settings["stock_backend"]
         if backend not in PUBLIC_STOCK_BACKENDS:
@@ -30,10 +46,6 @@ def _validate_public_settings(settings: dict[str, Any]) -> None:
                 f"Unsupported public attention backend {backend!r}; "
                 f"allowed: {sorted(PUBLIC_STOCK_BACKENDS)}"
             )
-    if "quantization" in settings:
-        q = settings["quantization"]
-        if q not in PUBLIC_QUANTIZATIONS:
-            raise ValueError(f"Unsupported public quantization {q!r}")
     if "kv_cache_dtype" in settings:
         kv = settings["kv_cache_dtype"]
         if kv not in PUBLIC_KV_DTYPES:
@@ -66,8 +78,6 @@ def server_args(
     _validate_public_settings(s)
     args = ["--model", plan.artifact, "--served-model-name", "kestrel"]
     args += host
-    if "quantization" in s:
-        args += ["--quantization", str(s["quantization"])]
     if "context_length" in s and not any(a.split("=")[0] == "--max-model-len" for a in host):
         args += ["--max-model-len", str(int(s["context_length"]))]
     if "max_num_batched_tokens" in s and not any(

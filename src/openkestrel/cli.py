@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from openkestrel import __version__
+from openkestrel.cli_appliance import register_appliance_subcommands
 from openkestrel.licensing import (
     inspect_token_unverified,
     license_path,
@@ -620,6 +621,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_llm_cert.add_argument("--out", type=Path, default=None, help="Optional HTML output path")
     p_llm_cert.add_argument("--json", action="store_true")
     p_llm_cert.set_defaults(func=_cmd_llm_certificate)
+
+    register_appliance_subcommands(sub)
 
     return ap
 

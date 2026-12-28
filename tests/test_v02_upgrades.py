@@ -166,7 +166,7 @@ class TestOpenKestrelV02(unittest.TestCase):
         )
         labels = [p["label"] for p in res["plans"]]
         self.assertEqual(labels[0], "vllm:bf16")
-        self.assertEqual(labels[1], "vllm:fp8+drafter")
+        self.assertEqual(labels[1], "vllm:bf16+drafter")
 
     def test_llamacpp_and_basalt_adapters(self):
         lc = build_optimization_plan("/tmp/model.gguf", engine="llamacpp", lossless_only=True, use_frontier=False)
