@@ -393,6 +393,12 @@ class MultiModelSupervisor:
         watchdog_interval_s: float = 1.0,
         ready_timeout_s: float = 300.0,
         command_builder: Callable[..., tuple[list[str], dict[str, str], str]] | None = None,
+        overload_delta: int = 2,
+        max_active_ratio: float | None = None,
+        kv_pressure_delta_tokens: int = 6144,
+        ttft_skew_ratio: float = 2.0,
+        min_prefix_depth: int = 1,
+        min_sticky_match_ratio: float = 0.5,
     ) -> None:
         if not specs:
             raise ValueError("At least one model must be provided")
@@ -409,7 +415,14 @@ class MultiModelSupervisor:
         self.ready_timeout_s = float(ready_timeout_s)
         self._command_builder = command_builder or build_worker_command
 
-        self.router = PrefixAwareRouter()
+        self.router = PrefixAwareRouter(
+            overload_delta=overload_delta,
+            max_active_ratio=max_active_ratio,
+            kv_pressure_delta_tokens=kv_pressure_delta_tokens,
+            ttft_skew_ratio=ttft_skew_ratio,
+            min_prefix_depth=min_prefix_depth,
+            min_sticky_match_ratio=min_sticky_match_ratio,
+        )
         self.metrics = MetricsCollector(home=self.home)
         self.key_store = KeyStore(path=(self.home / "keys.json"))
         self.gateway = MultiGpuGateway(

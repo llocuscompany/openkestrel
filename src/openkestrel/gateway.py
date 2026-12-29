@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import http.client
 import json
+import math
 import os
 import re
 import ssl
@@ -17,6 +18,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from collections import deque
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -48,6 +50,9 @@ class WorkerEndpoint:
     active_requests: int = 0
     total_requests: int = 0
     restart_count: int = 0
+    active_prompt_tokens: int = 0
+    ewma_ttft_ms: float | None = None
+    ttft_samples: int = 0
 
     def matches_model(self, requested: str | None) -> bool:
         if not requested:
@@ -77,24 +82,37 @@ class WorkerEndpoint:
             "active_requests": self.active_requests,
             "total_requests": self.total_requests,
             "restart_count": self.restart_count,
+            "active_prompt_tokens": self.active_prompt_tokens,
+            "ewma_ttft_ms": round(self.ewma_ttft_ms, 3) if self.ewma_ttft_ms is not None else None,
+            "ttft_samples": self.ttft_samples,
         }
 
 
 class _RadixNode:
-    __slots__ = ("children", "worker_id", "last_seen")
+    __slots__ = ("children", "worker_id", "last_seen", "workers")
 
     def __init__(self) -> None:
         self.children: dict[str, _RadixNode] = {}
         self.worker_id: str | None = None
         self.last_seen: float = 0.0
+        self.workers: dict[str, float] = {}
 
 
 class PASTree:
-    """Lightweight prefix-affinity radix tree mapping prompt chunks -> worker_id."""
+    """Lightweight prefix-affinity radix tree mapping prompt chunks -> worker recency map."""
 
-    def __init__(self, *, chunk_chars: int = 128, max_chunks: int = 64) -> None:
-        self.chunk_chars = max(16, chunk_chars)
-        self.max_chunks = max(4, max_chunks)
+    def __init__(
+        self,
+        *,
+        chunk_chars: int = 128,
+        max_chunks: int = 128,
+        min_prefix_depth: int = 1,
+        max_workers_per_node: int = 16,
+    ) -> None:
+        self.chunk_chars = max(16, int(chunk_chars))
+        self.max_chunks = max(4, int(max_chunks))
+        self.min_prefix_depth = max(1, int(min_prefix_depth))
+        self.max_workers_per_node = max(1, int(max_workers_per_node))
         self._root = _RadixNode()
         self._lock = threading.Lock()
 
@@ -108,27 +126,54 @@ class PASTree:
             keys.append(hashlib.blake2b(seg.encode("utf-8", errors="ignore"), digest_size=8).hexdigest())
         return keys
 
-    def record(self, prefix_text: str, worker_id: str) -> None:
+    def record(
+        self,
+        prefix_text: str,
+        worker_id: str,
+        *,
+        preserve_existing: bool = False,
+        min_depth: int | None = None,
+    ) -> None:
         keys = self._chunk_keys(prefix_text)
         if not keys:
             return
+        effective_min_depth = max(1, int(min_depth)) if min_depth is not None else 1
         now = time.time()
         with self._lock:
             node = self._root
-            for k in keys:
+            for depth, k in enumerate(keys, start=1):
                 nxt = node.children.get(k)
                 if nxt is None:
                     nxt = _RadixNode()
                     node.children[k] = nxt
                 node = nxt
-                node.worker_id = worker_id
-                node.last_seen = now
+                if depth < effective_min_depth:
+                    continue
+                node.workers[worker_id] = now
+                if len(node.workers) > self.max_workers_per_node:
+                    oldest_wid = min(node.workers, key=node.workers.__getitem__)
+                    if oldest_wid != worker_id:
+                        node.workers.pop(oldest_wid, None)
+                if not preserve_existing or node.worker_id is None:
+                    node.worker_id = worker_id
+                    node.last_seen = now
 
-    def match(self, prefix_text: str, allowed_workers: set[str]) -> tuple[str | None, int]:
+    def match_candidates(
+        self,
+        prefix_text: str,
+        allowed_workers: set[str],
+        *,
+        min_depth: int | None = None,
+    ) -> tuple[list[str], int, int]:
+        """Return (matched_worker_ids_most_recent_first, best_depth, total_chunks)."""
         keys = self._chunk_keys(prefix_text)
+        total_chunks = len(keys)
         if not keys:
-            return None, 0
-        best_worker: str | None = None
+            return [], 0, 0
+        effective_min_depth = (
+            max(1, int(min_depth)) if min_depth is not None else self.min_prefix_depth
+        )
+        best_workers: list[str] = []
         best_depth = 0
         with self._lock:
             node = self._root
@@ -137,10 +182,18 @@ class PASTree:
                 if nxt is None:
                     break
                 node = nxt
-                if node.worker_id in allowed_workers:
-                    best_worker = node.worker_id
+                if depth < effective_min_depth:
+                    continue
+                present = [wid for wid in node.workers if wid in allowed_workers]
+                if present:
+                    present.sort(key=lambda wid: node.workers[wid], reverse=True)
+                    best_workers = present
                     best_depth = depth
-        return best_worker, best_depth
+        return best_workers, best_depth, total_chunks
+
+    def match(self, prefix_text: str, allowed_workers: set[str]) -> tuple[str | None, int]:
+        workers, depth, _ = self.match_candidates(prefix_text, allowed_workers)
+        return (workers[0] if workers else None), depth
 
 
 def extract_prefix_key(payload: Mapping[str, Any]) -> str:
@@ -165,25 +218,52 @@ def extract_prefix_key(payload: Mapping[str, Any]) -> str:
 
 
 class PrefixAwareRouter:
-    """Multi-model prefix-aware sticky router with overload spill."""
+    """Multi-model prefix-aware sticky router with bounded overload spillover."""
 
     def __init__(
         self,
         workers: Sequence[WorkerEndpoint] | None = None,
         *,
-        overload_delta: int = 4,
+        overload_delta: int = 2,
+        max_active_ratio: float | None = None,
+        kv_pressure_delta_tokens: int = 6144,
+        ttft_skew_ratio: float = 2.0,
+        ttft_ewma_alpha: float = 0.25,
+        min_prefix_depth: int = 1,
+        min_sticky_match_ratio: float = 0.5,
+        chunk_chars: int = 128,
+        max_chunks: int = 128,
     ) -> None:
         self._lock = threading.Lock()
         self._workers: dict[str, WorkerEndpoint] = {}
         self._trees: dict[str, PASTree] = {}
-        self.overload_delta = max(1, overload_delta)
+        self._inflight_tokens: dict[str, deque[int]] = {}
+        self.overload_delta = max(1, int(overload_delta))
+        self.max_active_ratio = (
+            float(max_active_ratio) if max_active_ratio is not None and float(max_active_ratio) > 0.0 else None
+        )
+        self.kv_pressure_delta_tokens = max(0, int(kv_pressure_delta_tokens))
+        self.ttft_skew_ratio = max(0.0, float(ttft_skew_ratio))
+        self.ttft_ewma_alpha = min(1.0, max(0.01, float(ttft_ewma_alpha)))
+        self.min_prefix_depth = max(1, int(min_prefix_depth))
+        self.min_sticky_match_ratio = min(1.0, max(0.0, float(min_sticky_match_ratio)))
+        self.chunk_chars = max(16, int(chunk_chars))
+        self.max_chunks = max(4, int(max_chunks))
         for w in workers or ():
             self.register_worker(w)
+
+    def _new_tree(self) -> PASTree:
+        return PASTree(
+            chunk_chars=self.chunk_chars,
+            max_chunks=self.max_chunks,
+            min_prefix_depth=self.min_prefix_depth,
+        )
 
     def register_worker(self, worker: WorkerEndpoint) -> None:
         with self._lock:
             self._workers[worker.worker_id] = worker
-            self._trees.setdefault(worker.model, PASTree())
+            self._inflight_tokens.setdefault(worker.worker_id, deque())
+            self._trees.setdefault(worker.model, self._new_tree())
 
     def update_worker(
         self,
@@ -231,11 +311,31 @@ class PrefixAwareRouter:
             for w in seen.values()
         ]
 
+    @staticmethod
+    def _load_key(w: WorkerEndpoint) -> tuple[int, int, int, float, str]:
+        return (
+            w.active_requests,
+            w.active_prompt_tokens,
+            w.total_requests,
+            w.ewma_ttft_ms if w.ewma_ttft_ms is not None else 0.0,
+            w.worker_id,
+        )
+
+    def _estimate_prompt_tokens(self, prefix_text: str, prompt_tokens: int | None) -> int:
+        if prompt_tokens is not None:
+            return max(0, int(prompt_tokens))
+        if not prefix_text:
+            return 0
+        return max(1, len(prefix_text) // 4)
+
     def select_worker(
         self,
         model: str | None,
         prefix_text: str = "",
+        *,
+        prompt_tokens: int | None = None,
     ) -> tuple[WorkerEndpoint | None, dict[str, Any]]:
+        est_tokens = self._estimate_prompt_tokens(prefix_text, prompt_tokens)
         with self._lock:
             candidates = [w for w in self._workers.values() if w.matches_model(model)]
             if not candidates and not model and self._workers:
@@ -245,41 +345,172 @@ class PrefixAwareRouter:
             if not pool:
                 return None, {"reason": "no_matching_model"}
 
-            min_active = min(w.active_requests for w in pool)
             allowed_ids = {w.worker_id for w in pool}
-            tree = self._trees.setdefault(pool[0].model, PASTree())
-            matched_id, depth = tree.match(prefix_text, allowed_ids)
+            tree = self._trees.setdefault(pool[0].model, self._new_tree())
+            matched_ids, depth, total_chunks = tree.match_candidates(prefix_text, allowed_ids)
+            match_ratio = (depth / total_chunks) if total_chunks > 0 else 0.0
 
             chosen: WorkerEndpoint | None = None
             reason = "least_loaded"
-            if matched_id is not None:
-                sticky = self._workers[matched_id]
-                if sticky.active_requests <= min_active + self.overload_delta:
-                    chosen = sticky
-                    reason = "prefix_affinity"
-                else:
-                    reason = "overload_spill"
+            spill_reason: str | None = None
+            sticky: WorkerEndpoint | None = None
+
+            ewma_vals = [w.ewma_ttft_ms for w in pool if w.ewma_ttft_ms is not None and w.ewma_ttft_ms > 0.0]
+            min_pool_ewma = min(ewma_vals) if ewma_vals else None
+
+            def _is_ttft_skewed(w: WorkerEndpoint) -> bool:
+                return (
+                    self.ttft_skew_ratio > 0.0
+                    and min_pool_ewma is not None
+                    and w.ewma_ttft_ms is not None
+                    and w.ewma_ttft_ms >= self.ttft_skew_ratio * min_pool_ewma
+                )
+
+            min_active = min(w.active_requests for w in pool)
+            min_tokens = min(w.active_prompt_tokens for w in pool)
+
+            def _candidate_key(w: WorkerEndpoint) -> tuple[int, int, int, int, float, str]:
+                skew_pen = 1 if _is_ttft_skewed(w) else 0
+                return (
+                    w.active_requests,
+                    skew_pen,
+                    w.active_prompt_tokens,
+                    w.total_requests,
+                    w.ewma_ttft_ms if w.ewma_ttft_ms is not None else 0.0,
+                    w.worker_id,
+                )
+
+            if matched_ids:
+                matched_workers = [self._workers[wid] for wid in matched_ids if wid in self._workers]
+                if matched_workers:
+                    is_shallow = (
+                        self.min_sticky_match_ratio > 0.0
+                        and total_chunks > 0
+                        and match_ratio < self.min_sticky_match_ratio
+                    )
+                    sticky = min(matched_workers, key=_candidate_key if is_shallow else self._load_key)
+                    if len(pool) == 1:
+                        chosen = sticky
+                        reason = "prefix_affinity"
+                    else:
+                        if sticky.active_requests >= min_active + self.overload_delta:
+                            spill_reason = "active_requests"
+                        elif (
+                            self.max_active_ratio is not None
+                            and sticky.active_requests > min_active
+                            and (sticky.active_requests + 1) > max(1, min_active) * self.max_active_ratio
+                        ):
+                            spill_reason = "active_ratio"
+                        elif is_shallow and sticky.active_requests > min_active:
+                            spill_reason = "shallow_prefix_load"
+                        elif (
+                            self.kv_pressure_delta_tokens > 0
+                            and sticky.active_requests > 0
+                            and (sticky.active_prompt_tokens - min_tokens) >= self.kv_pressure_delta_tokens
+                        ):
+                            spill_reason = "kv_pressure"
+                        elif (
+                            self.ttft_skew_ratio > 0.0
+                            and sticky.active_requests > 0
+                            and sticky.ewma_ttft_ms is not None
+                        ):
+                            faster_alts = [
+                                w
+                                for w in pool
+                                if w.worker_id != sticky.worker_id
+                                and w.ewma_ttft_ms is not None
+                                and w.ewma_ttft_ms > 0.0
+                                and w.active_requests <= sticky.active_requests
+                                and sticky.ewma_ttft_ms >= self.ttft_skew_ratio * w.ewma_ttft_ms
+                            ]
+                            if faster_alts:
+                                spill_reason = "ttft_skew"
+
+                        if spill_reason is None:
+                            chosen = sticky
+                            reason = "prefix_affinity"
+                        else:
+                            reason = "overload_spill"
 
             if chosen is None:
-                pool.sort(key=lambda w: (w.active_requests, w.total_requests, w.worker_id))
-                chosen = pool[0]
+                spill_pool = [w for w in pool if sticky is None or w.worker_id != sticky.worker_id]
+                if not spill_pool:
+                    spill_pool = list(pool)
+                if spill_reason == "ttft_skew":
+                    spill_pool.sort(
+                        key=lambda w: (
+                            w.active_requests,
+                            w.ewma_ttft_ms if w.ewma_ttft_ms is not None else 0.0,
+                            w.active_prompt_tokens,
+                            w.total_requests,
+                            w.worker_id,
+                        )
+                    )
+                else:
+                    spill_pool.sort(key=_candidate_key)
+                chosen = spill_pool[0]
 
             chosen.active_requests += 1
             chosen.total_requests += 1
+            chosen.active_prompt_tokens += est_tokens
+            self._inflight_tokens.setdefault(chosen.worker_id, deque()).append(est_tokens)
             if prefix_text:
-                tree.record(prefix_text, chosen.worker_id)
+                tree.record(
+                    prefix_text,
+                    chosen.worker_id,
+                    preserve_existing=(reason == "overload_spill"),
+                )
             return chosen, {
                 "reason": reason,
                 "prefix_depth": depth,
                 "worker_id": chosen.worker_id,
                 "model": chosen.model,
+                "spill_reason": spill_reason,
+                "matched_workers": matched_ids,
+                "prefix_match_ratio": round(match_ratio, 4),
             }
 
-    def release_worker(self, worker_id: str) -> None:
+    def record_ttft_ms(self, worker_id: str, ttft_ms: float) -> None:
+        try:
+            val = float(ttft_ms)
+        except (TypeError, ValueError):
+            return
+        if not math.isfinite(val) or val <= 0.0:
+            return
         with self._lock:
             w = self._workers.get(worker_id)
-            if w is not None and w.active_requests > 0:
+            if w is None:
+                return
+            if w.ewma_ttft_ms is None:
+                w.ewma_ttft_ms = val
+            else:
+                alpha = self.ttft_ewma_alpha
+                w.ewma_ttft_ms = alpha * val + (1.0 - alpha) * w.ewma_ttft_ms
+            w.ttft_samples += 1
+
+    def release_worker(self, worker_id: str, *, prompt_tokens: int | None = None) -> None:
+        with self._lock:
+            w = self._workers.get(worker_id)
+            if w is None:
+                return
+            if w.active_requests > 0:
                 w.active_requests -= 1
+            q = self._inflight_tokens.get(worker_id)
+            if prompt_tokens is not None:
+                tok = max(0, int(prompt_tokens))
+                w.active_prompt_tokens = max(0, w.active_prompt_tokens - tok)
+                if q:
+                    try:
+                        q.remove(tok)
+                    except ValueError:
+                        q.popleft()
+            elif q:
+                tok = q.popleft()
+                w.active_prompt_tokens = max(0, w.active_prompt_tokens - tok)
+            if w.active_requests == 0:
+                w.active_prompt_tokens = 0
+                if q is not None:
+                    q.clear()
 
 
 # ---------------------------------------------------------------------------
@@ -439,6 +670,9 @@ class MetricsCollector:
             lbl = f'worker="{w.worker_id}",model="{w.model}",engine="{w.engine}"'
             lines.append(f"kestrel_worker_healthy{{{lbl}}} {1 if w.healthy else 0}")
             lines.append(f"kestrel_worker_active_requests{{{lbl}}} {w.active_requests}")
+            lines.append(f"kestrel_worker_active_prompt_tokens{{{lbl}}} {w.active_prompt_tokens}")
+            if w.ewma_ttft_ms is not None:
+                lines.append(f"kestrel_worker_ewma_ttft_ms{{{lbl}}} {round(w.ewma_ttft_ms, 3)}")
         return "\n".join(lines) + "\n"
 
 
@@ -950,8 +1184,11 @@ class MultiGpuGateway:
             def _handle_openai_proxy(self, path: str, payload: dict[str, Any]) -> None:
                 t0 = time.perf_counter()
                 prefix = extract_prefix_key(payload)
+                est_prompt_tokens = max(1, len(prefix) // 4) if prefix else 0
                 req_model = payload.get("model")
-                worker, route_info = gw.router.select_worker(req_model, prefix)
+                worker, route_info = gw.router.select_worker(
+                    req_model, prefix, prompt_tokens=est_prompt_tokens
+                )
                 if worker is None:
                     self._send_api_error(404, f"Model not loaded: {req_model}")
                     return
@@ -1014,7 +1251,9 @@ class MultiGpuGateway:
                             conn.close()
                         except Exception:
                             pass
-                    gw.router.release_worker(worker.worker_id)
+                    gw.router.release_worker(worker.worker_id, prompt_tokens=est_prompt_tokens)
+                    if status_code == 200 and ttft_ms is not None:
+                        gw.router.record_ttft_ms(worker.worker_id, ttft_ms)
                     gw.metrics.record_request(
                         model=worker.model,
                         endpoint=path,
@@ -1030,8 +1269,11 @@ class MultiGpuGateway:
             def _handle_anthropic_messages(self, payload: dict[str, Any]) -> None:
                 t0 = time.perf_counter()
                 prefix = extract_prefix_key(payload)
+                est_prompt_tokens = estimate_anthropic_input_tokens(payload)
                 req_model = payload.get("model")
-                worker, route_info = gw.router.select_worker(req_model, prefix)
+                worker, route_info = gw.router.select_worker(
+                    req_model, prefix, prompt_tokens=est_prompt_tokens
+                )
                 if worker is None:
                     self._send_api_error(404, f"Model not loaded: {req_model}", anthropic=True, err_type="not_found_error")
                     return
@@ -1339,7 +1581,9 @@ class MultiGpuGateway:
                             conn.close()
                         except Exception:
                             pass
-                    gw.router.release_worker(worker.worker_id)
+                    gw.router.release_worker(worker.worker_id, prompt_tokens=est_prompt_tokens)
+                    if status_code == 200 and ttft_ms is not None:
+                        gw.router.record_ttft_ms(worker.worker_id, ttft_ms)
                     gw.metrics.record_request(
                         model=worker.model,
                         endpoint="/v1/messages",
