@@ -51,3 +51,13 @@ Aligns `llocus.cc/kestrel` with OpenKestrel `v0.3.0` (one-line appliance install
                  <a
                    href={openkestrelHref}
 ```
+
+## Verified `v0.3.0` Capability & Benchmark Publication Gate
+
+- **Verified capabilities safe for public copy:**
+  - Zero-dependency blank-box install (`install.sh` / `install.ps1`), `kestrel serve`, `kestrel up`, `kestrel doctor`, `kestrel recommend`, `kestrel key`, `kestrel api expose`, `kestrel metrics`, `kestrel asap`, `kestrel optimize`, and `kestrel certify`.
+  - Native OpenAI (`/v1/chat/completions`, `/v1/models`) + Anthropic (`/v1/messages`, `/v1/messages/count_tokens`) gateway (`MultiGpuGateway`) with `PASTree` / `PrefixAwareRouter` multi-replica prefix-affinity routing, salted PBKDF2-HMAC-SHA256 API keys, and worker crash-recovery watchdog.
+  - Permanent **Zero Weight Mutation** invariant (`weight_mutation: "none (unmodified)"`): unmodified upstream checkpoints only.
+- **Public performance table gate (strict):**
+  - Do **not** publish legacy pre-`2026-11-15` models (`Qwen3`, `Qwen2.5`, `Llama-3.3`, `SmolLM2`) in any public benchmark table.
+  - Multi-replica `2x H100` `PASTree` vs `Round-Robin` numbers on `Qwen/Qwen4-35B-A3B-FP8` (`hf_created_at: 2026-12-03T02:46:44.000Z`, `hf_commit_sha: 96ea0a8503cae69ab63ba4710bce595e50d2998e`) are **pending** a single post-JIT-cache rerun of `benchmarks/modal_pastree_fleet_2xh100.py` (previous run halted cleanly at `$0.7043 / $0.80` budget cap during cold FlashInfer SM90a GDN JIT compilation; see `docs/pastree_fleet_2xh100_raw.json`). Leave `2x H100` fleet speedup numbers unpublished until verified end-to-end JSON receipts are committed.

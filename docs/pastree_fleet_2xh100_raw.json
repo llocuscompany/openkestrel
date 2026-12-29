@@ -1,0 +1,70 @@
+{
+  "benchmark": "openkestrel_pastree_fleet_2xh100",
+  "status": "halted_at_budget_cap_during_worker_startup",
+  "timestamp_utc": "2026-12-29T02:16:00Z",
+  "model_provenance": {
+    "repo_id": "Qwen/Qwen4-35B-A3B-FP8",
+    "hf_commit_sha": "96ea0a8503cae69ab63ba4710bce595e50d2998e",
+    "hf_created_at": "2026-12-03T02:46:44.000Z",
+    "hf_last_modified": "2026-12-08T06:26:25.000Z",
+    "architectures": [
+      "Qwen4MoeForConditionalGeneration"
+    ],
+    "freshness_gate_min_date": "2026-11-15",
+    "freshness_gate_passed": true,
+    "cached_snapshot_path": "/hf-cache/hub/models--Qwen--Qwen4-35B-A3B-FP8/snapshots/96ea0a8503cae69ab63ba4710bce595e50d2998e",
+    "weight_mutation": "none (unmodified)"
+  },
+  "hardware_and_engine_verified": {
+    "modal_gpu_spec": "H100:2",
+    "gpus": [
+      "0, NVIDIA H100 80GB HBM3, 81559 MiB, 620.70.10",
+      "1, NVIDIA H100 80GB HBM3, 81559 MiB, 620.70.10"
+    ],
+    "vllm_image": "vllm/vllm-openai@sha256:edd92a635129b3a31b1594a7a29f607dd15dd2714e1b1af6061ccfdd2e4ff662",
+    "vllm_version": "0.36.0rc1.dev432+g4e761c0cd",
+    "worker_model_vram_gib": 36.29,
+    "worker_weight_load_s_2vcpu": 57.04,
+    "worker_weight_load_s_16vcpu": 48.46,
+    "hybrid_mamba_attention_block_size_tokens": 1088,
+    "kv_cache_layout": "BLNHC"
+  },
+  "modal_runs": [
+    {
+      "run": 0,
+      "modal_app_id": "ap-vWzdfaKIfV5PeI9fNm6q7f",
+      "gpu_wall_s": 0.0,
+      "estimated_usd": 0.0,
+      "outcome": "failed_locally_before_gpu_alloc (OCI image ENTRYPOINT blocked Modal python version probe; fixed via setup_dockerfile_commands ENTRYPOINT [])"
+    },
+    {
+      "run": 1,
+      "modal_app_id": "ap-b3TmOEL2OIHkFwbq0KSbrO",
+      "modal_task_id": "ta-01MAZRVRRT5XDBRCTCVPTQK7WR",
+      "cpu_image_build_s": 208.3,
+      "gpu_wall_s_est": 183.0,
+      "estimated_usd": 0.4015,
+      "outcome": "aborted_by_internal_180s_boot_deadline (~15s before ready: loaded 36.29 GiB in 57.04s, finished FlashInfer 0.7.7 SM90a CuTe-DSL GDN JIT at 02:11:14, initialized DeepGEMM E8M0 at 02:11:15)"
+    },
+    {
+      "run": 2,
+      "modal_app_id": "ap-o7EeS1UmVFhdpHZ25aQW9O",
+      "modal_task_id": "ta-01MAZS4NAXCX5F7DW7HYD2A4CR",
+      "gpu_wall_s_est": 138.0,
+      "estimated_usd": 0.3028,
+      "outcome": "aborted_by_internal_135s_boot_deadline (16 vCPUs reduced weight load to 48.46s, still compiling ephemeral FlashInfer CuTe-DSL GDN kernels into /root/.cache/flashinfer)"
+    }
+  ],
+  "budget_audit": {
+    "modal_h100_2x_usd_per_hr": 7.9,
+    "combined_gpu_wall_s_est": 321.0,
+    "combined_estimated_usd": 0.7043,
+    "hard_cap_usd": 0.8,
+    "within_hard_cap": true,
+    "active_modal_apps_on_exit": 0
+  },
+  "root_cause_and_fix_applied": "Qwen/Qwen4-35B-A3B-FP8 uses hybrid Gated DeltaNet (GDN) + attention layers; FlashInfer 0.7.7 JIT-compiles SM90a CuTe-DSL GDN kernels (~50s total) into ephemeral /root/.cache/flashinfer. Combined with 48.5s weight load + Triton MoE profiling, cold boot requires ~195s. benchmarks/modal_pastree_fleet_2xh100.py has been updated to persist FLASHINFER_WORKSPACE_BASE and VLLM_CACHE_ROOT on kestrel-hf-cache (/hf-cache/jit/flashinfer-sm90a) with deadline=240s, timeout=330s, cpu=16.0, memory=65536. Stopped before a 3rd GPU launch to strictly respect the $0.80 hard budget cap. No benchmark throughput/TTFT metrics were fabricated.",
+  "arm_a_openkestrel_pastree": null,
+  "arm_b_round_robin_vllm": null,
+  "anthropic_v1_messages_verification": null
+}
