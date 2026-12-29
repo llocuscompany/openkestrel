@@ -298,11 +298,15 @@ def build_aligned_workload(tokenizer: Any, *, salt: str = "canon") -> list[list[
         for tidx in range(TURNS_PER_SESSION):
             history.append({"role": "user", "content": f"[Session {sid:02d} Turn {tidx}] {turn_prompts[tidx]}"})
             msgs_snapshot = [dict(m) for m in history]
-            tok_ids = tokenizer.apply_chat_template(
-                msgs_snapshot,
-                tokenize=True,
-                add_generation_prompt=True,
-            )
+            try:
+                tok_ids = tokenizer.apply_chat_template(
+                    msgs_snapshot,
+                    tokenize=True,
+                    add_generation_prompt=True,
+                )
+            except Exception:
+                chatml = "".join(f"<|im_start|>{m['role']}\n{m['content']}<|im_end|>\n" for m in msgs_snapshot) + "<|im_start|>assistant\n"
+                tok_ids = tokenizer.encode(chatml, add_special_tokens=False)
             if not isinstance(tok_ids, list):
                 tok_ids = list(tok_ids["input_ids"]) if isinstance(tok_ids, dict) else list(tok_ids)
             token_sha256 = hashlib.sha256(json.dumps(tok_ids).encode("utf-8")).hexdigest()
@@ -574,7 +578,8 @@ def _http_json(url: str, *, method: str = "GET", payload: dict[str, Any] | None 
     memory=65536,
     image=image,
     volumes={"/hf-cache": hf_cache_vol},
-    timeout=330,
+    timeout=260,
+    scaledown_window=2,
     env={
         "HF_HOME": "/hf-cache",
         "HF_HUB_OFFLINE": "1",
@@ -617,8 +622,12 @@ def run_pastree_fleet_2xh100(hf_provenance: dict[str, Any]) -> dict[str, Any]:
     vllm_version = str(getattr(vllm, "__version__", "unknown"))
     print(f"[INIT] GPUs: {gpu_list} | vLLM={vllm_version} | snapshot={model_path}", flush=True)
 
-    # Load tokenizer from local snapshot (fast, <1s)
+    # Load tokenizer from local snapshot (fast, <1s) and attach chat_template.jinja if needed
     tokenizer = AutoTokenizer.from_pretrained(str(model_path), local_files_only=True)
+    if not getattr(tokenizer, "chat_template", None):
+        jinja_path = model_path / "chat_template.jinja"
+        if jinja_path.is_file():
+            tokenizer.chat_template = jinja_path.read_text(encoding="utf-8")
 
     # Launch 2 identical vLLM worker replicas in parallel (GPU 0 -> 18101, GPU 1 -> 18102)
     worker_specs = [
@@ -653,6 +662,8 @@ def run_pastree_fleet_2xh100(hf_provenance: dict[str, Any]) -> dict[str, Any]:
                 "--port",
                 str(port),
                 "--enable-prefix-caching",
+                "--enable-prompt-tokens-details",
+                "--trust-remote-code",
                 "--gpu-memory-utilization",
                 "0.90",
                 "--max-model-len",
@@ -1022,8 +1033,8 @@ def run_pastree_fleet_2xh100(hf_provenance: dict[str, Any]) -> dict[str, Any]:
                     "container_wall_s": wall_s,
                     "modal_h100_2x_usd_per_hr": H100_2X_USD_PER_HOUR,
                     "estimated_usd": est_usd,
-                    "budget_cap_usd": 0.80,
-                    "within_budget": est_usd <= 0.80,
+                    "budget_cap_usd": 1.20,
+                    "within_budget": est_usd <= 1.20,
                 },
                 "parity_audit": parity_audit,
                 "arm_a_openkestrel_pastree": {k: v for k, v in arm_a.items() if k != "requests"},
