@@ -19,7 +19,7 @@ from openkestrel.gateway import (
 
 
 # ---------------------------------------------------------------------------
-# Reference Legacy Single-Owner PASTree Router (pre-t-b4bc baseline for sim)
+# Reference Legacy Single-Owner PASTree Router (baseline unbounded-affinity baseline for sim)
 # ---------------------------------------------------------------------------
 
 class _LegacyRadixNode:
@@ -778,3 +778,14 @@ class TestPASTreeBoundedSpillover(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_prometheus_exposition_metric_families_contiguous() -> None:
+    from openkestrel.gateway import MetricsCollector
+    text = MetricsCollector().render_prometheus()
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    for i, ln in enumerate(lines):
+        if ln.startswith("# HELP "):
+            name = ln.split()[2]
+            assert lines[i + 1].startswith(f"# TYPE {name} "), f"Broken TYPE after HELP for {name}"
+            assert lines[i + 2].startswith(f"{name} ") or lines[i + 2].startswith(f"{name}{{"), f"Broken sample after TYPE for {name}"

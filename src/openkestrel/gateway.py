@@ -677,10 +677,10 @@ class MetricsCollector:
             f"kestrel_ttft_p50_ms {snap['ttft_p50_ms']}",
             "# HELP kestrel_worker_restarts_total Watchdog worker crash restarts",
             "# TYPE kestrel_worker_restarts_total counter",
+            f"kestrel_worker_restarts_total {snap['worker_restarts']}",
             "# HELP kestrel_overload_spills_total Requests spilled by bounded-spillover guards",
             "# TYPE kestrel_overload_spills_total counter",
             f"kestrel_overload_spills_total {snap['overload_spills']}",
-            f"kestrel_worker_restarts_total {snap['worker_restarts']}",
         ]
         for w in workers or ():
             lbl = f'worker="{w.worker_id}",model="{w.model}",engine="{w.engine}"'
