@@ -108,30 +108,75 @@ def public_candidates(
     want_dspark = native_draft == "dspark"
 
     if engine == "vllm":
-        # Strict lossless-only plans OR pre-quantized checkpoints (never double-quantize!)
-        if lossless_only or profile.is_prequantized:
-            plans.extend([
+        # Zero Weight Mutation invariant: NEVER emit load-time weight quantization/re-quantization
+        # (no quantization="fp8" / "awq" / "gptq"). Only unmodified upstream weights + stock
+        # attention swaps + chunked prefill + exact speculative decoding + explicit runtime KV option.
+        plans.extend([
+            Plan(
+                engine="vllm",
+                artifact=model,
+                artifact_id=artifact_id,
+                settings={**base_settings, "stock_backend": "FLASHINFER"},
+                label=f"vllm:{base_tag}+flashinfer",
+            ),
+            Plan(
+                engine="vllm",
+                artifact=model,
+                artifact_id=artifact_id,
+                settings={**base_settings, "stock_backend": "TRITON_ATTN"},
+                label=f"vllm:{base_tag}+triton",
+            ),
+            Plan(
+                engine="vllm",
+                artifact=model,
+                artifact_id=artifact_id,
+                settings={**base_settings, "max_num_batched_tokens": max(8192, min(ctx, 16384))},
+                label=f"vllm:{base_tag}+chunk16k",
+            ),
+            Plan(
+                engine="vllm",
+                artifact=model,
+                artifact_id=artifact_id,
+                settings={
+                    **base_settings,
+                    "speculative": {
+                        "method": "ngram",
+                        "num_speculative_tokens": 5,
+                        "prompt_lookup_max": 4,
+                    },
+                },
+                label=f"vllm:{base_tag}+ngram",
+            ),
+        ])
+        if want_dspark:
+            plans.append(
                 Plan(
                     engine="vllm",
                     artifact=model,
                     artifact_id=artifact_id,
-                    settings={**base_settings, "stock_backend": "FLASHINFER"},
-                    label=f"vllm:{base_tag}+flashinfer",
-                ),
+                    settings={
+                        **base_settings,
+                        "speculative": {"method": "dspark", "num_speculative_tokens": 3},
+                    },
+                    label=f"vllm:{base_tag}+dspark",
+                )
+            )
+        if want_mtp:
+            plans.append(
                 Plan(
                     engine="vllm",
                     artifact=model,
                     artifact_id=artifact_id,
-                    settings={**base_settings, "stock_backend": "TRITON_ATTN"},
-                    label=f"vllm:{base_tag}+triton",
-                ),
-                Plan(
-                    engine="vllm",
-                    artifact=model,
-                    artifact_id=artifact_id,
-                    settings={**base_settings, "max_num_batched_tokens": max(8192, min(ctx, 16384))},
-                    label=f"vllm:{base_tag}+chunk16k",
-                ),
+                    settings={
+                        **base_settings,
+                        "speculative": {"method": "mtp", "num_speculative_tokens": 2},
+                    },
+                    label=f"vllm:{base_tag}+mtp",
+                )
+            )
+        if public_drafter:
+            method = "dflash" if "dflash" in public_drafter.lower() else "draft_model"
+            plans.append(
                 Plan(
                     engine="vllm",
                     artifact=model,
@@ -139,204 +184,36 @@ def public_candidates(
                     settings={
                         **base_settings,
                         "speculative": {
-                            "method": "ngram",
+                            "method": method,
+                            "model": public_drafter,
                             "num_speculative_tokens": 5,
-                            "prompt_lookup_max": 4,
                         },
                     },
-                    label=f"vllm:{base_tag}+ngram",
-                ),
-            ])
-            if want_dspark:
-                plans.append(
-                    Plan(
-                        engine="vllm",
-                        artifact=model,
-                        artifact_id=artifact_id,
-                        settings={
-                            **base_settings,
-                            "speculative": {"method": "dspark", "num_speculative_tokens": 3},
-                        },
-                        label=f"vllm:{base_tag}+dspark",
-                    )
+                    label=f"vllm:{base_tag}+drafter",
                 )
-            if want_mtp:
-                plans.append(
-                    Plan(
-                        engine="vllm",
-                        artifact=model,
-                        artifact_id=artifact_id,
-                        settings={
-                            **base_settings,
-                            "speculative": {"method": "mtp", "num_speculative_tokens": 2},
-                        },
-                        label=f"vllm:{base_tag}+mtp",
-                    )
-                )
-            if public_drafter:
-                method = "dflash" if "dflash" in public_drafter.lower() else "draft_model"
-                plans.append(
-                    Plan(
-                        engine="vllm",
-                        artifact=model,
-                        artifact_id=artifact_id,
-                        settings={
-                            **base_settings,
-                            "speculative": {
-                                "method": method,
-                                "model": public_drafter,
-                                "num_speculative_tokens": 5,
-                            },
-                        },
-                        label=f"vllm:{base_tag}+drafter",
-                    )
-                )
-            if profile.is_prequantized and not lossless_only:
-                plans.append(
-                    Plan(
-                        engine="vllm",
-                        artifact=model,
-                        artifact_id=artifact_id,
-                        settings={**base_settings, "kv_cache_dtype": "fp8"},
-                        label=f"vllm:{base_tag}+fp8kv",
-                    )
-                )
-        else:
-            # Standard full public search space (BF16 + FP8 + FP8 KV + swap-control + spec)
-            plans.extend([
+            )
+        if not lossless_only:
+            # Explicit, user-visible runtime KV-cache precision option (never touches weight tensors).
+            plans.append(
                 Plan(
                     engine="vllm",
                     artifact=model,
                     artifact_id=artifact_id,
-                    settings={**base_settings, "quantization": "fp8"},
-                    label="vllm:fp8",
-                ),
-                Plan(
-                    engine="vllm",
-                    artifact=model,
-                    artifact_id=artifact_id,
-                    settings={**base_settings, "quantization": "fp8", "kv_cache_dtype": "fp8"},
-                    label="vllm:fp8+fp8kv",
-                ),
-                Plan(
-                    engine="vllm",
-                    artifact=model,
-                    artifact_id=artifact_id,
-                    settings={**base_settings, "quantization": "fp8", "stock_backend": "FLASHINFER"},
-                    label="vllm:fp8+flashinfer",
-                ),
-                Plan(
-                    engine="vllm",
-                    artifact=model,
-                    artifact_id=artifact_id,
-                    settings={**base_settings, "quantization": "fp8", "stock_backend": "TRITON_ATTN"},
-                    label="vllm:fp8+triton",
-                ),
-                Plan(
-                    engine="vllm",
-                    artifact=model,
-                    artifact_id=artifact_id,
-                    settings={
-                        **base_settings,
-                        "quantization": "fp8",
-                        "speculative": {
-                            "method": "ngram",
-                            "num_speculative_tokens": 5,
-                            "prompt_lookup_max": 4,
-                        },
-                    },
-                    label="vllm:fp8+ngram",
-                ),
-            ])
-            if ctx >= LONG_CONTEXT_THRESHOLD:
-                plans.append(
-                    Plan(
-                        engine="vllm",
-                        artifact=model,
-                        artifact_id=artifact_id,
-                        settings={
-                            **base_settings,
-                            "quantization": "fp8",
-                            "max_num_batched_tokens": 16384,
-                        },
-                        label="vllm:fp8+chunk16k",
-                    )
+                    settings={**base_settings, "kv_cache_dtype": "fp8"},
+                    label=f"vllm:{base_tag}+fp8kv",
                 )
-            if include_int4:
-                plans.append(
-                    Plan(
-                        engine="vllm",
-                        artifact=model,
-                        artifact_id=artifact_id,
-                        settings={**base_settings, "quantization": "awq"},
-                        label="vllm:int4",
-                    )
-                )
-            if want_dspark:
-                plans.append(
-                    Plan(
-                        engine="vllm",
-                        artifact=model,
-                        artifact_id=artifact_id,
-                        settings={
-                            **base_settings,
-                            "quantization": "fp8",
-                            "speculative": {"method": "dspark", "num_speculative_tokens": 3},
-                        },
-                        label="vllm:fp8+dspark",
-                    )
-                )
-            if want_mtp:
-                plans.append(
-                    Plan(
-                        engine="vllm",
-                        artifact=model,
-                        artifact_id=artifact_id,
-                        settings={
-                            **base_settings,
-                            "quantization": "fp8",
-                            "speculative": {"method": "mtp", "num_speculative_tokens": 2},
-                        },
-                        label="vllm:fp8+mtp",
-                    )
-                )
-            if public_drafter:
-                method = "dflash" if "dflash" in public_drafter.lower() else "draft_model"
-                plans.append(
-                    Plan(
-                        engine="vllm",
-                        artifact=model,
-                        artifact_id=artifact_id,
-                        settings={
-                            **base_settings,
-                            "quantization": "fp8",
-                            "speculative": {
-                                "method": method,
-                                "model": public_drafter,
-                                "num_speculative_tokens": 5,
-                            },
-                        },
-                        label="vllm:fp8+drafter",
-                    )
-                )
+            )
     elif engine == "sglang":
-        if not lossless_only and not profile.is_prequantized:
-            plans.extend([
+        if not lossless_only:
+            plans.append(
                 Plan(
                     engine="sglang",
                     artifact=model,
                     artifact_id=artifact_id,
-                    settings={"context_length": ctx, "quantization": "fp8"},
-                    label="sglang:fp8",
-                ),
-                Plan(
-                    engine="sglang",
-                    artifact=model,
-                    artifact_id=artifact_id,
-                    settings={"context_length": ctx, "quantization": "fp8", "kv_cache_dtype": "fp8_e4m3"},
-                    label="sglang:fp8+fp8kv",
-                ),
-            ])
+                    settings={"context_length": ctx, "kv_cache_dtype": "fp8_e4m3"},
+                    label=f"sglang:{base_tag}+fp8kv",
+                )
+            )
     elif engine == "llamacpp":
         plans.extend([
             Plan(

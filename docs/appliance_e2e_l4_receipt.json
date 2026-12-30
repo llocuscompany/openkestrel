@@ -1,0 +1,89 @@
+{
+  "test": "blank_ubuntu2404_1xL4_appliance_e2e",
+  "elapsed_s": 262.83,
+  "estimated_cost_usd": 0.0583,
+  "install_s": 64.25,
+  "boot_up_s": 141.07,
+  "recovery_after_sigkill_s": 53.05,
+  "pre_checks": {
+    "has_nvcc": false,
+    "has_vllm_preinstalled": false,
+    "gpu_query": "NVIDIA L4, 620.70.10, 23034 MiB"
+  },
+  "doctor_driver_policy": {
+    "driver_version": "620.70.10",
+    "major": 620,
+    "tier": "cuda13",
+    "wheel_strategy": "cuda13_auto",
+    "vllm_spec": "vllm",
+    "torch_backend": "auto",
+    "message": "Driver 620.70.10 (>= 580, CUDA 13.0+): using prebuilt CUDA 13 wheels (--torch-backend=auto)."
+  },
+  "doctor_gpu": {
+    "index": 0,
+    "name": "NVIDIA L4",
+    "compute_cap": "8.9",
+    "arch_family": "Ada Lovelace",
+    "vram_mib": 23034,
+    "driver_version": "620.70.10",
+    "utilization_pct": 0,
+    "vram_used_mib": 5
+  },
+  "recommend_count": 4,
+  "key_plaintext_leaked_on_disk": false,
+  "unauth_status_code": 401,
+  "worker_provenance": {
+    "worker_id": "worker-0-vllm",
+    "pid": 271,
+    "port": 18080,
+    "engine": "vllm",
+    "engine_version": "0.36.0",
+    "checkpoint_id": "Qwen/Qwen2.5-0.5B-Instruct",
+    "checkpoint_revision": "main",
+    "weight_mutation": "none (unmodified)",
+    "gpu_ids": [
+      0
+    ],
+    "log_path": "/root/.kestrel/logs/worker-0-vllm.log",
+    "restart_count": 0
+  },
+  "openai_turn1_usage": {
+    "prompt_tokens": 602,
+    "total_tokens": 604,
+    "completion_tokens": 2,
+    "completion_tokens_details": null
+  },
+  "openai_turn2_usage": {
+    "prompt_tokens": 610,
+    "total_tokens": 612,
+    "completion_tokens": 2,
+    "completion_tokens_details": null
+  },
+  "warm_cached_tokens": 0,
+  "anthropic_mode": "native",
+  "anthropic_reply_type": "message",
+  "anthropic_usage": {
+    "input_tokens": 726,
+    "output_tokens": 10
+  },
+  "anthropic_sse_has_message_start": true,
+  "anthropic_sse_has_message_stop": true,
+  "watchdog_recovery": {
+    "worker_pid_before": 271,
+    "worker_pid_after": 563,
+    "recovered": true,
+    "post_recovery_reply": "RECOVERED"
+  },
+  "metrics_before_crash": {
+    "total_requests": 4,
+    "cached_tokens": 0,
+    "prefix_cache_hit_rate": 0.0,
+    "worker_restarts": 0
+  },
+  "metrics_after_crash": {
+    "total_requests": 5,
+    "cached_tokens": 0,
+    "prefix_cache_hit_rate": 0.0,
+    "worker_restarts": 1
+  }
+}

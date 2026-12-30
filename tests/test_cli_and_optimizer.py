@@ -51,14 +51,15 @@ class TestOpenKestrel(unittest.TestCase):
         )
         labels = [p["label"] for p in short_res["plans"]]
         self.assertIn("vllm:bf16", labels)
-        self.assertIn("vllm:fp8", labels)
-        self.assertIn("vllm:fp8+fp8kv", labels)
-        self.assertIn("vllm:fp8+flashinfer", labels)
-        self.assertIn("vllm:fp8+triton", labels)
-        self.assertIn("vllm:fp8+ngram", labels)
-        self.assertIn("vllm:int4", labels)
-        self.assertIn("vllm:fp8+mtp", labels)
-        self.assertIn("vllm:fp8+drafter", labels)
+        self.assertNotIn("vllm:fp8", labels)
+        self.assertIn("vllm:bf16+fp8kv", labels)
+        self.assertNotIn("vllm:fp8+fp8kv", labels)
+        self.assertIn("vllm:bf16+flashinfer", labels)
+        self.assertIn("vllm:bf16+triton", labels)
+        self.assertIn("vllm:bf16+ngram", labels)
+        self.assertNotIn("vllm:int4", labels)
+        self.assertIn("vllm:bf16+mtp", labels)
+        self.assertIn("vllm:bf16+drafter", labels)
         self.assertIsNone(short_res["frontier_hint"])
 
         long_res = build_optimization_plan(

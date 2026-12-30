@@ -809,7 +809,7 @@ class TestCLIV020(unittest.TestCase):
         return rc, out.getvalue(), err.getvalue()
 
     def test_version_is_0_2_1(self) -> None:
-        self.assertEqual(__version__, "0.2.1")
+        self.assertEqual(__version__, "0.3.0")
 
     def test_cli_diagnose_json_and_text(self) -> None:
         with tempfile.TemporaryDirectory() as td:

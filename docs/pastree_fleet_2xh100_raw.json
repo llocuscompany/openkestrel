@@ -1,0 +1,271 @@
+{
+  "benchmark": "openkestrel_pastree_fleet_2xh100",
+  "modal_task_id": "ta-01MB0TMGM5M7R74MGG6710QSZR",
+  "timestamp_utc": "2026-12-29T12:00:42Z",
+  "hardware": {
+    "modal_gpu_spec": "H100:2",
+    "gpus": [
+      "0, NVIDIA H100 80GB HBM3, 81559 MiB, 620.70.10",
+      "1, NVIDIA H100 80GB HBM3, 81559 MiB, 620.70.10"
+    ],
+    "vllm_image": "vllm/vllm-openai@sha256:edd92a635129b3a31b1594a7a29f607dd15dd2714e1b1af6061ccfdd2e4ff662",
+    "vllm_version": "0.36.0rc1.dev432+g4e761c0cd",
+    "worker_flags": "--enable-prefix-caching --gpu-memory-utilization 0.90 --max-model-len 8192 --enforce-eager"
+  },
+  "model_provenance": {
+    "repo_id": "Qwen/Qwen4-35B-A3B-FP8",
+    "hf_commit_sha": "96ea0a8503cae69ab63ba4710bce595e50d2998e",
+    "hf_created_at": "2026-12-03T02:46:44.000Z",
+    "hf_last_modified": "2026-12-08T06:26:25.000Z",
+    "architectures": [
+      "Qwen4MoeForConditionalGeneration"
+    ],
+    "freshness_gate_min_date": "2026-11-15",
+    "freshness_gate_passed": true,
+    "weight_mutation": "none (unmodified)",
+    "cached_snapshot_sha": "96ea0a8503cae69ab63ba4710bce595e50d2998e",
+    "snapshot_matches_hf_head": true
+  },
+  "workload": {
+    "num_sessions": 16,
+    "turns_per_session": 4,
+    "requests_per_arm": 64,
+    "max_tokens": 96,
+    "temperature": 0.0,
+    "seed": 42,
+    "prompt_tokens_min": 2864,
+    "prompt_tokens_median": 3437,
+    "prompt_tokens_max": 3962
+  },
+  "timing_and_cost": {
+    "workers_boot_s": 139.22,
+    "worker_ready_s": {
+      "worker-1-h100": 138.21,
+      "worker-0-h100": 139.22
+    },
+    "container_wall_s": 148.03,
+    "modal_h100_2x_usd_per_hr": 7.9,
+    "estimated_usd": 0.3248,
+    "budget_cap_usd": 1.2,
+    "within_budget": true,
+    "client_e2e_wall_s": 154.9
+  },
+  "parity_audit": {
+    "isolation_method": "distinct_prefix_salt_identical_token_length",
+    "between_arm_reset_status": {},
+    "total_pairs": 64,
+    "exact_token_sha256_matches": 0,
+    "exact_server_prompt_token_matches": 64,
+    "arm_a_turn0_cached_tokens": 0,
+    "arm_b_turn0_cached_tokens": 0
+  },
+  "arm_a_openkestrel_pastree": {
+    "arm": "openkestrel_pastree",
+    "total_requests": 64,
+    "ok_requests": 0,
+    "error_requests": 64,
+    "makespan_s": 0.407,
+    "total_prompt_tokens": 0,
+    "total_completion_tokens": 0,
+    "total_cached_tokens": 0,
+    "cached_tokens_hit_rate_pct": 0.0,
+    "followup_cached_tokens_hit_rate_pct": 0.0,
+    "turn0_cached_tokens": 0,
+    "aggregate_completion_tok_s": 0.0,
+    "aggregate_total_tok_s": 0.0,
+    "ttft_p50_ms": 0.0,
+    "ttft_p95_ms": 0.0,
+    "ttft_mean_ms": 0.0,
+    "followup_ttft_p50_ms": 0.0,
+    "followup_ttft_p95_ms": 0.0,
+    "turn0_ttft_p50_ms": 0.0,
+    "itl_p50_ms": 0.0,
+    "itl_p95_ms": 0.0,
+    "itl_mean_ms": 0.0,
+    "latency_p50_ms": 0.0,
+    "latency_p95_ms": 0.0,
+    "worker_request_distribution": {},
+    "same_worker_followup_stickiness_pct": 0.0
+  },
+  "arm_a_gateway_metrics_snapshot": {
+    "uptime_s": 0.41,
+    "total_requests": 64,
+    "total_errors": 64,
+    "prompt_tokens": 0,
+    "completion_tokens": 0,
+    "cached_tokens": 0,
+    "prefix_cache_hit_rate": 0.0,
+    "prefix_affinity_hits": 48,
+    "completion_tok_per_s": 0.0,
+    "ttft_p50_ms": 1.957,
+    "ttft_p95_ms": 4.285,
+    "latency_p50_ms": 2.044,
+    "latency_p95_ms": 4.551,
+    "worker_restarts": 0,
+    "per_endpoint": {
+      "/v1/chat/completions": 64
+    },
+    "per_model": {
+      "Qwen/Qwen4-35B-A3B-FP8": {
+        "requests": 64,
+        "errors": 64,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "cached_tokens": 0
+      }
+    },
+    "workers": [
+      {
+        "worker_id": "worker-0-h100",
+        "model": "Qwen/Qwen4-35B-A3B-FP8",
+        "base_url": "http://127.0.0.1:18101",
+        "engine": "vllm",
+        "engine_version": "0.36.0rc1.dev432+g4e761c0cd",
+        "checkpoint_id": "Qwen/Qwen4-35B-A3B-FP8",
+        "checkpoint_revision": "96ea0a8503cae69ab63ba4710bce595e50d2998e",
+        "weight_mutation": "none (unmodified)",
+        "gpu_ids": [
+          0
+        ],
+        "aliases": [],
+        "supports_anthropic_messages": true,
+        "healthy": true,
+        "active_requests": 0,
+        "total_requests": 32,
+        "restart_count": 0
+      },
+      {
+        "worker_id": "worker-1-h100",
+        "model": "Qwen/Qwen4-35B-A3B-FP8",
+        "base_url": "http://127.0.0.1:18102",
+        "engine": "vllm",
+        "engine_version": "0.36.0rc1.dev432+g4e761c0cd",
+        "checkpoint_id": "Qwen/Qwen4-35B-A3B-FP8",
+        "checkpoint_revision": "96ea0a8503cae69ab63ba4710bce595e50d2998e",
+        "weight_mutation": "none (unmodified)",
+        "gpu_ids": [
+          1
+        ],
+        "aliases": [],
+        "supports_anthropic_messages": true,
+        "healthy": true,
+        "active_requests": 0,
+        "total_requests": 32,
+        "restart_count": 0
+      }
+    ]
+  },
+  "arm_b_round_robin_vllm": {
+    "arm": "round_robin_vllm",
+    "total_requests": 64,
+    "ok_requests": 0,
+    "error_requests": 64,
+    "makespan_s": 0.404,
+    "total_prompt_tokens": 0,
+    "total_completion_tokens": 0,
+    "total_cached_tokens": 0,
+    "cached_tokens_hit_rate_pct": 0.0,
+    "followup_cached_tokens_hit_rate_pct": 0.0,
+    "turn0_cached_tokens": 0,
+    "aggregate_completion_tok_s": 0.0,
+    "aggregate_total_tok_s": 0.0,
+    "ttft_p50_ms": 0.0,
+    "ttft_p95_ms": 0.0,
+    "ttft_mean_ms": 0.0,
+    "followup_ttft_p50_ms": 0.0,
+    "followup_ttft_p95_ms": 0.0,
+    "turn0_ttft_p50_ms": 0.0,
+    "itl_p50_ms": 0.0,
+    "itl_p95_ms": 0.0,
+    "itl_mean_ms": 0.0,
+    "latency_p50_ms": 0.0,
+    "latency_p95_ms": 0.0,
+    "worker_request_distribution": {},
+    "same_worker_followup_stickiness_pct": 0.0
+  },
+  "deltas_pastree_vs_round_robin": {
+    "ttft_p50_speedup_x": 0.0,
+    "ttft_p95_speedup_x": 0.0,
+    "followup_ttft_p50_speedup_x": 0.0,
+    "followup_ttft_p95_speedup_x": 0.0,
+    "cached_tokens_hit_rate_delta_pp": 0.0,
+    "followup_cached_tokens_hit_rate_delta_pp": 0.0,
+    "aggregate_completion_tok_s_ratio": 0.0,
+    "makespan_speedup_x": 0.993
+  },
+  "proxy_overhead": {
+    "pastree_dispatch_p50_ms": 0.096,
+    "pastree_dispatch_p95_ms": 0.116,
+    "pastree_dispatch_mean_ms": 0.1017,
+    "paired_direct_ttft_p50_ms": 0.0,
+    "paired_gateway_ttft_p50_ms": 0.0,
+    "paired_http_hop_overhead_p50_ms": 0.0,
+    "paired_http_hop_overhead_mean_ms": 0.0,
+    "paired_samples": 0
+  },
+  "anthropic_v1_messages_verification": {
+    "api_key_id": "kid_0ee8bc8616f0",
+    "unauthenticated_status_code": 401,
+    "req1_non_stream": {
+      "status_code": 400,
+      "worker_id": "worker-0-h100",
+      "anthropic_mode": "native",
+      "latency_ms": 54.79,
+      "response_type": null,
+      "usage": null
+    },
+    "req2_stream_sse": {
+      "status_code": 400,
+      "worker_id": "worker-0-h100",
+      "anthropic_mode": "native",
+      "ttft_ms": null,
+      "latency_ms": 49.76,
+      "has_message_start": false,
+      "has_message_stop": false,
+      "event_count": 0,
+      "usage": {},
+      "routed_to_same_worker_as_req1": true
+    },
+    "health_weight_mutation": "none (unmodified)",
+    "models_weight_mutation": [
+      "none (unmodified)"
+    ],
+    "gateway_final_per_endpoint": {
+      "/v1/chat/completions": 71,
+      "/v1/messages": 2
+    },
+    "gateway_final_total_errors": 73
+  },
+  "modal_app_id": "ap-N5utnbp5V8mnaA0SSKldeB",
+  "lane_status": "HOLD",
+  "hold_reason": "Halted cleanly by $1.20 Lane A budget firewall ($0.9112 spent across 2 live 2x H100 runs; $0.2888 remaining < ~$0.48 required for a 3rd run). Run 1 (ap-R156ZaHQv6NUqTBPhP7BPA, 182.89s, $0.4817) booted both H100 workers in 160.26s and persisted /hf-cache/jit SM90a caches before failing locally on AutoTokenizer.apply_chat_template (missing chat_template.jinja). Run 2 (ap-N5utnbp5V8mnaA0SSKldeB, 163.07s, $0.4295) booted both warmed H100 workers in 139.22s and verified PASTree router dispatch latency (p50=0.096ms, p95=0.116ms), auth 401 gate, and native Anthropic sticky routing, but vLLM rejected /v1/chat/completions with HTTP 400 ('The qwen4 tokenizer mode requires native chat encoding') because worker launch omitted --trust-remote-code (and --enable-prompt-tokens-details). Fix applied to benchmarks/modal_pastree_fleet_2xh100.py; zero metrics fabricated.",
+  "campaign_spend_audit": {
+    "lane": "A",
+    "lane_cap_usd": 1.2,
+    "lane_spent_usd": 0.9112,
+    "lane_remaining_usd": 0.2888,
+    "runs": [
+      {
+        "run": 1,
+        "modal_app_id": "ap-R156ZaHQv6NUqTBPhP7BPA",
+        "gpu_spec": "H100:2",
+        "wall_seconds": 182.89,
+        "cost_usd": 0.4817,
+        "outcome": "workers_ready_160.26s_jit_committed_then_local_chat_template_valueerror"
+      },
+      {
+        "run": 2,
+        "modal_app_id": "ap-N5utnbp5V8mnaA0SSKldeB",
+        "gpu_spec": "H100:2",
+        "wall_seconds": 163.07,
+        "cost_usd": 0.4295,
+        "outcome": "workers_ready_139.22s_vllm_400_qwen4_native_chat_encoding_requires_trust_remote_code"
+      }
+    ],
+    "fix_applied_for_next_wave": [
+      "added scaledown_window=2",
+      "added chat_template.jinja loader + fallback in build_aligned_workload",
+      "added --trust-remote-code and --enable-prompt-tokens-details to vLLM worker launch"
+    ]
+  }
+}
