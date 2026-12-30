@@ -748,5 +748,33 @@ class TestPASTreeBoundedSpillover(unittest.TestCase):
         self.assertFalse(d["healthy"])
 
 
+    def test_metrics_collector_tracks_overload_spills(self):
+        from openkestrel.gateway import MetricsCollector
+
+        mc = MetricsCollector()
+        mc.record_request(
+            model="qwen-bench-model",
+            endpoint="/v1/chat/completions",
+            status_code=200,
+            latency_ms=42.0,
+            ttft_ms=12.0,
+            routing_reason="prefix_affinity",
+        )
+        mc.record_request(
+            model="qwen-bench-model",
+            endpoint="/v1/chat/completions",
+            status_code=200,
+            latency_ms=48.0,
+            ttft_ms=15.0,
+            routing_reason="overload_spill",
+            spill_reason="shallow_prefix_load",
+        )
+        snap = mc.snapshot()
+        self.assertEqual(snap["prefix_affinity_hits"], 1)
+        self.assertEqual(snap["overload_spills"], 1)
+        self.assertEqual(snap["routing_reasons"], {"prefix_affinity": 1, "overload_spill": 1})
+        self.assertEqual(snap["spill_reasons"], {"shallow_prefix_load": 1})
+        self.assertIn("kestrel_overload_spills_total 1", mc.render_prometheus())
+
 if __name__ == "__main__":
     unittest.main()

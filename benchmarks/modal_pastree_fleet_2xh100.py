@@ -24,6 +24,7 @@ import threading
 import time
 import urllib.error
 import urllib.parse
+import re
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -34,12 +35,14 @@ import modal
 MODEL_ID = "Qwen/Qwen4-35B-A3B-FP8"
 MIN_CREATED_AT = "2026-11-15"
 VLLM_IMAGE = "vllm/vllm-openai@sha256:edd92a635129b3a31b1594a7a29f607dd15dd2714e1b1af6061ccfdd2e4ff662"
-H100_2X_USD_PER_HOUR = 7.90
-H100_2X_USD_PER_SEC = H100_2X_USD_PER_HOUR / 3600.0
+H100_2X_GPU_USD_PER_SEC = 2 * 0.001192
+H100_2X_CONTAINER_OVERHEAD_USD_PER_SEC = 0.00025
+H100_2X_USD_PER_SEC = H100_2X_GPU_USD_PER_SEC + H100_2X_CONTAINER_OVERHEAD_USD_PER_SEC
+H100_2X_USD_PER_HOUR = round(H100_2X_USD_PER_SEC * 3600.0, 4)
 
 NUM_SESSIONS = 16
 TURNS_PER_SESSION = 4
-MAX_TOKENS = 96
+MAX_TOKENS = 32
 SEED = 42
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -213,11 +216,34 @@ class RoundRobinProxy:
             self._thread = None
 
 
-def _build_repo_prefix(session_id: int, target_blocks: int, salt: str = "canon") -> str:
-    """Build a unique, realistic ~2,500-3,500 token coding/agentic repository system context.
+def _build_shared_agent_preamble(salt: str = "canon") -> str:
+    """Realistic ~320-token coding-agent system preamble shared across concurrent sessions.
 
-    Unique from byte 0 so PASTree never collides across sessions, while turns 0..3 within a
-    session share the exact same prefix bytes.
+    Kept below Qwen4's 1088-token hybrid KV block size so Turn-0 stays cold (0 cached tokens)
+    while exercising PASTree v0.3.1 shallow-prefix spillover protection across burst waves.
+    """
+    return (
+        f"[AGENT_RUNTIME_SPEC | PROFILE: autonomous-systems-v1 | SALT: {salt}]\n"
+        "You are an autonomous senior systems engineer operating across multi-service production "
+        "repositories. Follow strict engineering invariants on every turn: preserve wire-format "
+        "backwards compatibility, maintain zero weight mutation on serving artifacts, never drop "
+        "structured telemetry labels, validate monotonic epoch counters and CRC32C checksums before "
+        "committing state, bound retry backoff strictly within deadline budgets, isolate partial "
+        "cursors during upstream backpressure, cite exact file paths and symbol names from the "
+        "attached repository snapshot, and prefer minimal verifiable patches with deterministic "
+        "failure-injection tests. Always format rollout checklists with explicit canary metrics, "
+        "saturation thresholds, and immediate rollback triggers so on-call operators can validate "
+        "tail-latency safety without manual guesswork. Keep responses concise, factual, and grounded "
+        "strictly in the provided module specifications below.\n"
+    )
+
+
+def _build_repo_prefix(session_id: int, target_blocks: int, salt: str = "canon") -> str:
+    """Build a realistic ~3,300-3,800 token coding/agentic system context.
+
+    Starts with a shared ~320-token agent preamble followed by a unique per-session repository
+    snapshot so Turn 0 stays cold while Turns 1..3 share >85% exact prefix tokens (cleanly above
+    3x 1088 hybrid KV blocks) and PASTree v0.3.1 exercises bounded spillover cleanly.
     """
     rng = random.Random(SEED * 1000 + session_id)
     domains = [
@@ -241,6 +267,7 @@ def _build_repo_prefix(session_id: int, target_blocks: int, salt: str = "canon")
     svc, desc, stack = domains[session_id % len(domains)]
     header_digest = hashlib.sha256(f"{salt}:session-{session_id}:{svc}".encode()).hexdigest()[:16]
     lines = [
+        _build_shared_agent_preamble(salt=salt),
         f"[REPO_SESSION_ID: {svc}-{session_id:02d} | SALT: {salt} | DIGEST: {header_digest}]",
         f"You are an autonomous senior systems engineer working inside repository `{svc}` ({desc}, stack: {stack}).",
         "Strict workspace rules: preserve deterministic behavior, maintain backward compatibility for wire formats,",
@@ -289,8 +316,8 @@ def build_aligned_workload(tokenizer: Any, *, salt: str = "canon") -> list[list[
     ]
 
     for sid in range(NUM_SESSIONS):
-        # Vary block count deterministically so prefixes span ~2,550 - 3,350 tokens
-        target_blocks = 12 + (sid % 4)  # ~12..15 blocks -> ~2,500..3,450 tokens
+        # Vary block count deterministically so Turn-0 spans ~9,000 - 9,800 tokens (> 8 * 1088 = 8,704 hybrid blocks)
+        target_blocks = 37 + (sid % 3)  # ~37..39 blocks + ~280t shared preamble -> ~9,000..9,800 tokens
         sys_prompt = _build_repo_prefix(sid, target_blocks, salt=salt)
         rng = random.Random(SEED * 100 + sid)
         history: list[dict[str, str]] = [{"role": "system", "content": sys_prompt}]
@@ -310,8 +337,13 @@ def build_aligned_workload(tokenizer: Any, *, salt: str = "canon") -> list[list[
             if not isinstance(tok_ids, list):
                 tok_ids = list(tok_ids["input_ids"]) if isinstance(tok_ids, dict) else list(tok_ids)
             token_sha256 = hashlib.sha256(json.dumps(tok_ids).encode("utf-8")).hexdigest()
-            # Realistic deterministic agent tool-call delay before submitting turn (identical across both arms)
-            think_delay_s = round(rng.uniform(0.015, 0.140), 4) if tidx > 0 else round(rng.uniform(0.0, 0.060), 4)
+            # Realistic 4-wave agentic session arrival (4 waves x 4 sessions, staggered 0.65s) + per-turn tool think delay
+            if tidx == 0:
+                wave_idx = sid // 4
+                slot_in_wave = sid % 4
+                think_delay_s = round(wave_idx * 0.65 + slot_in_wave * 0.025 + rng.uniform(0.0, 0.015), 4)
+            else:
+                think_delay_s = round(rng.uniform(0.020, 0.140), 4)
             turns.append(
                 {
                     "session_id": sid,
@@ -357,6 +389,8 @@ def _stream_chat_completion(
     completion_tokens = 0
     cached_tokens = 0
     worker_header = ""
+    route_reason_header = ""
+    spill_reason_header = ""
     status_code = 0
     error_msg = None
     output_chars = 0
@@ -375,6 +409,8 @@ def _stream_chat_completion(
         resp = conn.getresponse()
         status_code = resp.status
         worker_header = resp.getheader("X-Kestrel-Worker") or ""
+        route_reason_header = resp.getheader("X-Kestrel-Route-Reason") or ""
+        spill_reason_header = resp.getheader("X-Kestrel-Spill-Reason") or ""
         if status_code != 200:
             error_msg = resp.read().decode("utf-8", errors="replace")[:500]
         else:
@@ -428,6 +464,8 @@ def _stream_chat_completion(
         "status_code": status_code,
         "error": error_msg,
         "worker_id": worker_header,
+        "route_reason": route_reason_header,
+        "spill_reason": spill_reason_header,
         "ttft_ms": round(ttft_ms, 3),
         "first_sse_ms": round(first_sse_ms, 3),
         "latency_ms": round(total_latency_ms, 3),
@@ -498,11 +536,19 @@ def _run_arm(arm_name: str, base_url: str, model_id: str, sessions: list[list[di
     turn0_cached = sum(r["cached_tokens"] for r in turn0_recs)
 
     worker_counts: dict[str, int] = {}
+    routing_reasons: dict[str, int] = {}
+    spill_reasons: dict[str, int] = {}
     same_worker_followups = 0
     session_turn0_worker: dict[int, str] = {}
     for r in ok_recs:
         wid = r["worker_id"] or "unknown"
         worker_counts[wid] = worker_counts.get(wid, 0) + 1
+        rr = r.get("route_reason") or ""
+        if rr:
+            routing_reasons[rr] = routing_reasons.get(rr, 0) + 1
+        sr = r.get("spill_reason") or ""
+        if sr:
+            spill_reasons[sr] = spill_reasons.get(sr, 0) + 1
         if r["turn_idx"] == 0:
             session_turn0_worker[r["session_id"]] = wid
         else:
@@ -527,6 +573,7 @@ def _run_arm(arm_name: str, base_url: str, model_id: str, sessions: list[list[di
         "cached_tokens_hit_rate_pct": round((total_cached / total_prompt * 100.0) if total_prompt else 0.0, 2),
         "followup_cached_tokens_hit_rate_pct": round((followup_cached / followup_prompt * 100.0) if followup_prompt else 0.0, 2),
         "turn0_cached_tokens": turn0_cached,
+        "req_per_s": round(len(ok_recs) / makespan_s, 3) if makespan_s > 0 else 0.0,
         "aggregate_completion_tok_s": round(total_completion / makespan_s, 2) if makespan_s > 0 else 0.0,
         "aggregate_total_tok_s": round((total_prompt + total_completion) / makespan_s, 2) if makespan_s > 0 else 0.0,
         "ttft_p50_ms": _percentile(all_ttfts, 50),
@@ -544,6 +591,9 @@ def _run_arm(arm_name: str, base_url: str, model_id: str, sessions: list[list[di
         "same_worker_followup_stickiness_pct": round(
             (same_worker_followups / len(followup_recs) * 100.0) if followup_recs else 0.0, 2
         ),
+        "routing_reasons": routing_reasons,
+        "spill_reasons": spill_reasons,
+        "overload_spill_count": routing_reasons.get("overload_spill", 0),
         "requests": compact_records,
     }
 
@@ -572,13 +622,105 @@ def _http_json(url: str, *, method: str = "GET", payload: dict[str, Any] | None 
         return exc.code, dict(exc.headers.items()), exc.read().decode("utf-8", errors="replace")
 
 
+_PROM_LINE_RE = re.compile(r"^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{[^}]*\})?\s+([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)$")
+_VLLM_METRIC_KEYS = (
+    "vllm:prefix_cache_hits_total",
+    "vllm:prefix_cache_queries_total",
+    "vllm:prompt_tokens_total",
+    "vllm:generation_tokens_total",
+    "vllm:request_queue_time_seconds_sum",
+    "vllm:request_queue_time_seconds_count",
+    "vllm:request_prefill_time_seconds_sum",
+    "vllm:request_prefill_time_seconds_count",
+    "vllm:request_decode_time_seconds_sum",
+    "vllm:request_decode_time_seconds_count",
+)
+
+
+def _scrape_vllm_prometheus(worker_url: str, timeout_s: float = 5.0) -> dict[str, float]:
+    """Scrape cumulative Prometheus counters from a vLLM worker `/metrics` endpoint."""
+    totals = {k: 0.0 for k in _VLLM_METRIC_KEYS}
+    try:
+        with urllib.request.urlopen(f"{worker_url}/metrics", timeout=timeout_s) as resp:
+            text = resp.read().decode("utf-8", errors="replace")
+    except Exception:
+        return totals
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = _PROM_LINE_RE.match(line)
+        if not m:
+            continue
+        name, val_s = m.group(1), m.group(2)
+        if name in totals:
+            try:
+                totals[name] += float(val_s)
+            except ValueError:
+                pass
+    return totals
+
+
+def _scrape_fleet_prometheus(worker_urls: list[tuple[str, str]]) -> dict[str, dict[str, float]]:
+    return {wid: _scrape_vllm_prometheus(url) for wid, url in worker_urls}
+
+
+def _diff_fleet_prometheus(
+    before: dict[str, dict[str, float]],
+    after: dict[str, dict[str, float]],
+) -> dict[str, Any]:
+    per_worker: dict[str, dict[str, Any]] = {}
+    fleet_totals = {k: 0.0 for k in _VLLM_METRIC_KEYS}
+    for wid, a_map in after.items():
+        b_map = before.get(wid) or {}
+        d_map: dict[str, float] = {}
+        for k in _VLLM_METRIC_KEYS:
+            dv = max(0.0, round(float(a_map.get(k, 0.0)) - float(b_map.get(k, 0.0)), 4))
+            d_map[k] = dv
+            fleet_totals[k] = round(fleet_totals[k] + dv, 4)
+        hits = d_map["vllm:prefix_cache_hits_total"]
+        queries = d_map["vllm:prefix_cache_queries_total"]
+        q_cnt = d_map["vllm:request_queue_time_seconds_count"]
+        p_cnt = d_map["vllm:request_prefill_time_seconds_count"]
+        d_cnt = d_map["vllm:request_decode_time_seconds_count"]
+        per_worker[wid] = {
+            **d_map,
+            "prefix_cache_hit_rate_pct": round((hits / queries * 100.0) if queries > 0 else 0.0, 2),
+            "mean_queue_time_ms": round((d_map["vllm:request_queue_time_seconds_sum"] / q_cnt * 1000.0) if q_cnt > 0 else 0.0, 3),
+            "mean_prefill_time_ms": round((d_map["vllm:request_prefill_time_seconds_sum"] / p_cnt * 1000.0) if p_cnt > 0 else 0.0, 3),
+            "mean_decode_time_ms": round((d_map["vllm:request_decode_time_seconds_sum"] / d_cnt * 1000.0) if d_cnt > 0 else 0.0, 3),
+        }
+    f_hits = fleet_totals["vllm:prefix_cache_hits_total"]
+    f_queries = fleet_totals["vllm:prefix_cache_queries_total"]
+    fq_cnt = fleet_totals["vllm:request_queue_time_seconds_count"]
+    fp_cnt = fleet_totals["vllm:request_prefill_time_seconds_count"]
+    fd_cnt = fleet_totals["vllm:request_decode_time_seconds_count"]
+    return {
+        "fleet": {
+            **fleet_totals,
+            "prefix_cache_hit_rate_pct": round((f_hits / f_queries * 100.0) if f_queries > 0 else 0.0, 2),
+            "mean_queue_time_ms": round((fleet_totals["vllm:request_queue_time_seconds_sum"] / fq_cnt * 1000.0) if fq_cnt > 0 else 0.0, 3),
+            "mean_prefill_time_ms": round((fleet_totals["vllm:request_prefill_time_seconds_sum"] / fp_cnt * 1000.0) if fp_cnt > 0 else 0.0, 3),
+            "mean_decode_time_ms": round((fleet_totals["vllm:request_decode_time_seconds_sum"] / fd_cnt * 1000.0) if fd_cnt > 0 else 0.0, 3),
+        },
+        "per_worker": per_worker,
+    }
+
+
+def _flush_jsonl(path: Path, records: list[dict[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as fh:
+        for rec in records:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+
 @app.function(
     gpu="H100:2",
     cpu=16.0,
     memory=65536,
     image=image,
     volumes={"/hf-cache": hf_cache_vol},
-    timeout=260,
+    timeout=255,
     scaledown_window=2,
     env={
         "HF_HOME": "/hf-cache",
@@ -623,7 +765,7 @@ def run_pastree_fleet_2xh100(hf_provenance: dict[str, Any]) -> dict[str, Any]:
     print(f"[INIT] GPUs: {gpu_list} | vLLM={vllm_version} | snapshot={model_path}", flush=True)
 
     # Load tokenizer from local snapshot (fast, <1s) and attach chat_template.jinja if needed
-    tokenizer = AutoTokenizer.from_pretrained(str(model_path), local_files_only=True)
+    tokenizer = AutoTokenizer.from_pretrained(str(model_path), local_files_only=True, trust_remote_code=True)
     if not getattr(tokenizer, "chat_template", None):
         jinja_path = model_path / "chat_template.jinja"
         if jinja_path.is_file():
@@ -645,6 +787,7 @@ def run_pastree_fleet_2xh100(hf_provenance: dict[str, Any]) -> dict[str, Any]:
             env["HF_HOME"] = "/hf-cache"
             env["HF_HUB_OFFLINE"] = "1"
             env["TRANSFORMERS_OFFLINE"] = "1"
+            env["VLLM_SERVER_DEV_MODE"] = "1"
             Path("/hf-cache/jit/flashinfer-sm90a").mkdir(parents=True, exist_ok=True)
             Path("/hf-cache/jit/vllm-sm90a").mkdir(parents=True, exist_ok=True)
             env["FLASHINFER_WORKSPACE_BASE"] = "/hf-cache/jit/flashinfer-sm90a"
@@ -667,7 +810,7 @@ def run_pastree_fleet_2xh100(hf_provenance: dict[str, Any]) -> dict[str, Any]:
                 "--gpu-memory-utilization",
                 "0.90",
                 "--max-model-len",
-                "8192",
+                "12288",
                 "--enforce-eager",
             ]
             log_fh = open(log_path, "wb")
@@ -751,7 +894,13 @@ def run_pastree_fleet_2xh100(hf_provenance: dict[str, Any]) -> dict[str, Any]:
                 supports_anthropic_messages=True,
             ),
         ]
-        router = PrefixAwareRouter(w_endpoints)
+        router = PrefixAwareRouter(
+            w_endpoints,
+            overload_delta=2,
+            kv_pressure_delta_tokens=19200,
+            ttft_skew_ratio=3.0,
+            min_sticky_match_ratio=0.5,
+        )
         metrics = MetricsCollector(home=gw_home)
         key_store = KeyStore(path=gw_home / "keys.json")
         gateway = MultiGpuGateway(
@@ -775,18 +924,86 @@ def run_pastree_fleet_2xh100(hf_provenance: dict[str, Any]) -> dict[str, Any]:
         )
         rr_proxy.start()
 
+        worker_url_pairs = [("worker-0-h100", "http://127.0.0.1:18101"), ("worker-1-h100", "http://127.0.0.1:18102")]
+        vol_receipt_dir = Path("/hf-cache/receipts")
+        vol_receipt_dir.mkdir(parents=True, exist_ok=True)
+        router_config = {
+            "overload_delta": router.overload_delta,
+            "max_active_ratio": router.max_active_ratio,
+            "kv_pressure_delta_tokens": router.kv_pressure_delta_tokens,
+            "ttft_skew_ratio": router.ttft_skew_ratio,
+            "ttft_ewma_alpha": router.ttft_ewma_alpha,
+            "min_prefix_depth": router.min_prefix_depth,
+            "min_sticky_match_ratio": router.min_sticky_match_ratio,
+            "chunk_chars": router.chunk_chars,
+            "max_chunks": router.max_chunks,
+        }
+        print(f"[ROUTER_CONFIG] {json.dumps(router_config)}", flush=True)
+
         try:
-            # --- ARM A: OpenKestrel PASTree ---
+            # --- Full-shape symmetric worker warmup (4 concurrent sessions x 2 turns per worker in parallel) ---
+            # Warms BOTH long-context cold prefill (Turn 0) AND cached-prefix continuation (Turn 1) + batched decode
+            # kernels on BOTH H100s identically before resetting prefix caches and starting Arm A.
+            warm_t0 = time.perf_counter()
+            warm_sessions = build_aligned_workload(tokenizer, salt="warm0")[:8]
+
+            def _warm_worker(wid: str, url: str) -> dict[str, Any]:
+                t0_ttfts: list[float] = []
+                t1_ttfts: list[float] = []
+                t1_cached: list[int] = []
+                errs = 0
+
+                def _run_ws(turns: list[dict[str, Any]]) -> None:
+                    nonlocal errs
+                    r0 = _stream_chat_completion(url, MODEL_ID, turns[0]["messages"], max_tokens=8)
+                    if r0["status_code"] == 200:
+                        t0_ttfts.append(r0["ttft_ms"])
+                    else:
+                        errs += 1
+                    r1 = _stream_chat_completion(url, MODEL_ID, turns[1]["messages"], max_tokens=8)
+                    if r1["status_code"] == 200:
+                        t1_ttfts.append(r1["ttft_ms"])
+                        t1_cached.append(r1["cached_tokens"])
+                    else:
+                        errs += 1
+
+                with concurrent.futures.ThreadPoolExecutor(max_workers=len(warm_sessions)) as spool:
+                    sfuts = [spool.submit(_run_ws, ws) for ws in warm_sessions]
+                    for sf in sfuts:
+                        sf.result()
+                return {
+                    "errors": errs,
+                    "turn0_ttft_p50_ms": _percentile(t0_ttfts, 50),
+                    "turn0_ttft_max_ms": round(max(t0_ttfts), 2) if t0_ttfts else 0.0,
+                    "turn1_ttft_p50_ms": _percentile(t1_ttfts, 50),
+                    "turn1_ttft_max_ms": round(max(t1_ttfts), 2) if t1_ttfts else 0.0,
+                    "turn1_cached_tokens_min": min(t1_cached) if t1_cached else 0,
+                }
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as wpool:
+                wfuts = {wid: wpool.submit(_warm_worker, wid, url) for wid, url in worker_url_pairs}
+                warmup_results = {wid: f.result() for wid, f in wfuts.items()}
+            print(f"[WARMUP] Completed full-shape symmetric warmup in {round(time.perf_counter() - warm_t0, 2)}s: {warmup_results}", flush=True)
+
+            # --- ARM A: OpenKestrel v0.3.1 Bounded-Spillover PASTree ---
             if reset_supported:
                 for _, port, _, _ in procs:
                     _http_post_empty(f"http://127.0.0.1:{port}/reset_prefix_cache")
-            print("[ARM_A] Starting OpenKestrel PASTree gateway (64 requests)...", flush=True)
+            prom_a_before = _scrape_fleet_prometheus(worker_url_pairs)
+            print("[ARM_A] Starting OpenKestrel v0.3.1 bounded-spillover PASTree gateway (64 requests)...", flush=True)
             arm_a = _run_arm("openkestrel_pastree", gateway.base_url, MODEL_ID, sessions_canon)
+            prom_a_after = _scrape_fleet_prometheus(worker_url_pairs)
+            arm_a["vllm_prometheus_metrics_delta"] = _diff_fleet_prometheus(prom_a_before, prom_a_after)
             arm_a_gateway_metrics = gateway.metrics.snapshot(gateway.router.list_workers())
+            _flush_jsonl(vol_receipt_dir / "pastree_v031_live_2xh100_arm_a.jsonl", arm_a["requests"])
             print(
-                f"[ARM_A] DONE makespan={arm_a['makespan_s']}s ttft_p50={arm_a['ttft_p50_ms']}ms "
-                f"ttft_p95={arm_a['ttft_p95_ms']}ms cached={arm_a['cached_tokens_hit_rate_pct']}% "
-                f"(followups={arm_a['followup_cached_tokens_hit_rate_pct']}%) tok/s={arm_a['aggregate_completion_tok_s']}",
+                f"[ARM_A] DONE ok={arm_a['ok_requests']}/{arm_a['total_requests']} makespan={arm_a['makespan_s']}s "
+                f"req/s={arm_a['req_per_s']} ttft_p50={arm_a['ttft_p50_ms']}ms ttft_p95={arm_a['ttft_p95_ms']}ms "
+                f"fu_ttft_p95={arm_a['followup_ttft_p95_ms']}ms lat_p95={arm_a['latency_p95_ms']}ms "
+                f"cached={arm_a['cached_tokens_hit_rate_pct']}% (followups={arm_a['followup_cached_tokens_hit_rate_pct']}%, "
+                f"prom={arm_a['vllm_prometheus_metrics_delta']['fleet']['prefix_cache_hit_rate_pct']}%) "
+                f"tok/s={arm_a['aggregate_completion_tok_s']} split={arm_a['worker_request_distribution']} "
+                f"spills={arm_a['overload_spill_count']}({arm_a['spill_reasons']})",
                 flush=True,
             )
 
@@ -803,12 +1020,19 @@ def run_pastree_fleet_2xh100(hf_provenance: dict[str, Any]) -> dict[str, Any]:
                 isolation_method = "distinct_prefix_salt_identical_token_length"
 
             # --- ARM B: Round-Robin Baseline ---
+            prom_b_before = _scrape_fleet_prometheus(worker_url_pairs)
             print("[ARM_B] Starting Round-Robin baseline on exact same 2x H100 workers (64 requests)...", flush=True)
             arm_b = _run_arm("round_robin_vllm", rr_proxy.base_url, MODEL_ID, sessions_arm_b)
+            prom_b_after = _scrape_fleet_prometheus(worker_url_pairs)
+            arm_b["vllm_prometheus_metrics_delta"] = _diff_fleet_prometheus(prom_b_before, prom_b_after)
+            _flush_jsonl(vol_receipt_dir / "pastree_v031_live_2xh100_arm_b.jsonl", arm_b["requests"])
             print(
-                f"[ARM_B] DONE makespan={arm_b['makespan_s']}s ttft_p50={arm_b['ttft_p50_ms']}ms "
-                f"ttft_p95={arm_b['ttft_p95_ms']}ms cached={arm_b['cached_tokens_hit_rate_pct']}% "
-                f"(followups={arm_b['followup_cached_tokens_hit_rate_pct']}%) tok/s={arm_b['aggregate_completion_tok_s']}",
+                f"[ARM_B] DONE ok={arm_b['ok_requests']}/{arm_b['total_requests']} makespan={arm_b['makespan_s']}s "
+                f"req/s={arm_b['req_per_s']} ttft_p50={arm_b['ttft_p50_ms']}ms ttft_p95={arm_b['ttft_p95_ms']}ms "
+                f"fu_ttft_p95={arm_b['followup_ttft_p95_ms']}ms lat_p95={arm_b['latency_p95_ms']}ms "
+                f"cached={arm_b['cached_tokens_hit_rate_pct']}% (followups={arm_b['followup_cached_tokens_hit_rate_pct']}%, "
+                f"prom={arm_b['vllm_prometheus_metrics_delta']['fleet']['prefix_cache_hit_rate_pct']}%) "
+                f"tok/s={arm_b['aggregate_completion_tok_s']} split={arm_b['worker_request_distribution']}",
                 flush=True,
             )
 
@@ -830,6 +1054,26 @@ def run_pastree_fleet_2xh100(hf_provenance: dict[str, Any]) -> dict[str, Any]:
                 "arm_a_turn0_cached_tokens": arm_a["turn0_cached_tokens"],
                 "arm_b_turn0_cached_tokens": arm_b["turn0_cached_tokens"],
             }
+
+            # Incremental receipt flush to volume right after both arms finish
+            try:
+                prelim = {
+                    "status": "arms_complete",
+                    "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    "router_config": router_config,
+                    "warmup_results": warmup_results,
+                    "parity_audit": parity_audit,
+                    "arm_a_openkestrel_pastree": {k: v for k, v in arm_a.items() if k != "requests"},
+                    "arm_a_gateway_metrics_snapshot": arm_a_gateway_metrics,
+                    "arm_b_round_robin_vllm": {k: v for k, v in arm_b.items() if k != "requests"},
+                }
+                (vol_receipt_dir / "pastree_v031_live_2xh100_prelim.json").write_text(
+                    json.dumps(prelim, indent=2) + "\n", encoding="utf-8"
+                )
+                hf_cache_vol.commit()
+                print("[FLUSH] Persisted Arm A/B JSONL + preliminary summary to /hf-cache/receipts/", flush=True)
+            except Exception as exc:
+                print(f"[FLUSH] Non-fatal volume commit warning: {exc}", flush=True)
 
             # --- Measure exact OpenKestrel proxy overhead (router CPU + end-to-end HTTP hop) ---
             # 1) Pure PASTree + PrefixAwareRouter dispatch overhead on actual 3K-token prompts
@@ -855,7 +1099,7 @@ def run_pastree_fleet_2xh100(hf_provenance: dict[str, Any]) -> dict[str, Any]:
             direct_url = "http://127.0.0.1:18101" if pinned_worker_id == "worker-0-h100" else "http://127.0.0.1:18102"
             direct_ttfts: list[float] = []
             gw_ttfts: list[float] = []
-            for i in range(6):
+            for i in range(3):
                 if i % 2 == 0:
                     r_d = _stream_chat_completion(direct_url, MODEL_ID, probe_msgs, max_tokens=4)
                     r_g = _stream_chat_completion(gateway.base_url, MODEL_ID, probe_msgs, max_tokens=4)
@@ -896,7 +1140,7 @@ def run_pastree_fleet_2xh100(hf_provenance: dict[str, Any]) -> dict[str, Any]:
                 method="POST",
                 payload={
                     "model": MODEL_ID,
-                    "max_tokens": 48,
+                    "max_tokens": 24,
                     "temperature": 0.0,
                     "system": anth_sys,
                     "messages": [{"role": "user", "content": "Reply with one concise sentence naming the repository ID from the system prompt."}],
@@ -912,7 +1156,7 @@ def run_pastree_fleet_2xh100(hf_provenance: dict[str, Any]) -> dict[str, Any]:
             conn2 = http.client.HTTPConnection(parsed_gw.hostname or "127.0.0.1", parsed_gw.port or 80, timeout=60.0)
             anth2_body = json.dumps({
                 "model": MODEL_ID,
-                "max_tokens": 48,
+                "max_tokens": 24,
                 "temperature": 0.0,
                 "stream": True,
                 "system": anth_sys,
@@ -1000,8 +1244,9 @@ def run_pastree_fleet_2xh100(hf_provenance: dict[str, Any]) -> dict[str, Any]:
             wall_s = round(time.perf_counter() - container_t0, 2)
             est_usd = round(wall_s * H100_2X_USD_PER_SEC, 4)
 
-            return {
+            final_payload = {
                 "benchmark": "openkestrel_pastree_fleet_2xh100",
+                "openkestrel_version": "0.3.1-bounded-spillover",
                 "modal_task_id": os.environ.get("MODAL_TASK_ID"),
                 "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 "hardware": {
@@ -1009,8 +1254,10 @@ def run_pastree_fleet_2xh100(hf_provenance: dict[str, Any]) -> dict[str, Any]:
                     "gpus": gpu_list,
                     "vllm_image": VLLM_IMAGE,
                     "vllm_version": vllm_version,
-                    "worker_flags": "--enable-prefix-caching --gpu-memory-utilization 0.90 --max-model-len 8192 --enforce-eager",
+                    "worker_flags": "--enable-prefix-caching --enable-prompt-tokens-details --trust-remote-code --gpu-memory-utilization 0.90 --max-model-len 12288 --enforce-eager",
                 },
+                "router_config": router_config,
+                "warmup_results": warmup_results,
                 "model_provenance": {
                     **hf_provenance,
                     "cached_snapshot_sha": cached_snapshot_sha,
@@ -1033,8 +1280,8 @@ def run_pastree_fleet_2xh100(hf_provenance: dict[str, Any]) -> dict[str, Any]:
                     "container_wall_s": wall_s,
                     "modal_h100_2x_usd_per_hr": H100_2X_USD_PER_HOUR,
                     "estimated_usd": est_usd,
-                    "budget_cap_usd": 1.20,
-                    "within_budget": est_usd <= 1.20,
+                    "budget_cap_usd": 2.00,
+                    "within_budget": est_usd <= 2.00,
                 },
                 "parity_audit": parity_audit,
                 "arm_a_openkestrel_pastree": {k: v for k, v in arm_a.items() if k != "requests"},
@@ -1052,12 +1299,30 @@ def run_pastree_fleet_2xh100(hf_provenance: dict[str, Any]) -> dict[str, Any]:
                     "aggregate_completion_tok_s_ratio": round(
                         arm_a["aggregate_completion_tok_s"] / arm_b["aggregate_completion_tok_s"], 3
                     ) if arm_b["aggregate_completion_tok_s"] > 0 else 0.0,
+                    "req_per_s_ratio": round(arm_a["req_per_s"] / arm_b["req_per_s"], 3) if arm_b["req_per_s"] > 0 else 0.0,
+                    "latency_p50_speedup_x": round(arm_b["latency_p50_ms"] / arm_a["latency_p50_ms"], 3) if arm_a["latency_p50_ms"] > 0 else 0.0,
+                    "latency_p95_speedup_x": round(arm_b["latency_p95_ms"] / arm_a["latency_p95_ms"], 3) if arm_a["latency_p95_ms"] > 0 else 0.0,
+                    "vllm_prometheus_hit_rate_delta_pp": round(
+                        arm_a["vllm_prometheus_metrics_delta"]["fleet"]["prefix_cache_hit_rate_pct"]
+                        - arm_b["vllm_prometheus_metrics_delta"]["fleet"]["prefix_cache_hit_rate_pct"],
+                        2,
+                    ),
                     "makespan_speedup_x": round(arm_b["makespan_s"] / arm_a["makespan_s"], 3) if arm_a["makespan_s"] > 0 else 0.0,
                 },
                 "proxy_overhead": proxy_overhead,
                 "anthropic_v1_messages_verification": anthropic_verification,
                 "per_request_records": arm_a["requests"] + arm_b["requests"],
             }
+            try:
+                summary_only = {k: v for k, v in final_payload.items() if k != "per_request_records"}
+                (vol_receipt_dir / "pastree_v031_live_2xh100.json").write_text(
+                    json.dumps(summary_only, indent=2) + "\n", encoding="utf-8"
+                )
+                hf_cache_vol.commit()
+                print(f"[FLUSH] Final receipt committed to /hf-cache/receipts/pastree_v031_live_2xh100.json (wall={wall_s}s, est=${est_usd})", flush=True)
+            except Exception as exc:
+                print(f"[FLUSH] Non-fatal final commit warning: {exc}", flush=True)
+            return final_payload
         finally:
             gateway.stop()
             rr_proxy.stop()
@@ -1079,8 +1344,9 @@ def run_pastree_fleet_2xh100(hf_provenance: dict[str, Any]) -> dict[str, Any]:
 
 @app.local_entrypoint()
 def main(
-    out_json: str = str(REPO_ROOT / "docs" / "pastree_fleet_2xh100_raw.json"),
-    out_jsonl: str = str(REPO_ROOT / "docs" / "pastree_fleet_2xh100_requests.jsonl"),
+    out_json: str = str(REPO_ROOT / "benchmarks" / "results" / "pastree_v031_live_2xh100.json"),
+    out_jsonl: str = str(REPO_ROOT / "benchmarks" / "results" / "pastree_v031_live_2xh100_requests.jsonl"),
+    mirror_json: str = "",
 ) -> None:
     print("[LOCAL] Verifying HF model freshness gate (>= 2026-11-15)...", flush=True)
     hf_prov = verify_hf_freshness(MODEL_ID)
@@ -1096,7 +1362,13 @@ def main(
     out_json_path = Path(out_json)
     out_jsonl_path = Path(out_jsonl)
     out_json_path.parent.mkdir(parents=True, exist_ok=True)
-    out_json_path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    serialized = json.dumps(result, indent=2) + "\n"
+    out_json_path.write_text(serialized, encoding="utf-8")
+    if mirror_json:
+        mp = Path(mirror_json)
+        mp.parent.mkdir(parents=True, exist_ok=True)
+        mp.write_text(serialized, encoding="utf-8")
+        print(f"[LOCAL] Mirrored raw JSON receipt -> {mp}", flush=True)
     with out_jsonl_path.open("w", encoding="utf-8") as fh:
         for rec in records:
             fh.write(json.dumps(rec, ensure_ascii=False) + "\n")

@@ -539,7 +539,10 @@ class MetricsCollector:
         self.completion_tokens = 0
         self.cached_tokens = 0
         self.prefix_affinity_hits = 0
+        self.overload_spills = 0
         self.worker_restarts = 0
+        self._routing_reasons: dict[str, int] = {}
+        self._spill_reasons: dict[str, int] = {}
         self._ttft_ms: list[float] = []
         self._latency_ms: list[float] = []
         self._per_model: dict[str, dict[str, Any]] = {}
@@ -557,6 +560,7 @@ class MetricsCollector:
         completion_tokens: int = 0,
         cached_tokens: int = 0,
         routing_reason: str = "",
+        spill_reason: str | None = None,
     ) -> None:
         with self._lock:
             self.total_requests += 1
@@ -565,8 +569,14 @@ class MetricsCollector:
             self.prompt_tokens += max(0, int(prompt_tokens))
             self.completion_tokens += max(0, int(completion_tokens))
             self.cached_tokens += max(0, int(cached_tokens))
+            if routing_reason:
+                self._routing_reasons[routing_reason] = self._routing_reasons.get(routing_reason, 0) + 1
             if routing_reason == "prefix_affinity":
                 self.prefix_affinity_hits += 1
+            elif routing_reason == "overload_spill":
+                self.overload_spills += 1
+                skey = spill_reason or "unknown"
+                self._spill_reasons[skey] = self._spill_reasons.get(skey, 0) + 1
             self._latency_ms.append(float(latency_ms))
             if len(self._latency_ms) > 2000:
                 self._latency_ms = self._latency_ms[-2000:]
@@ -616,6 +626,9 @@ class MetricsCollector:
                 "cached_tokens": self.cached_tokens,
                 "prefix_cache_hit_rate": cache_rate,
                 "prefix_affinity_hits": self.prefix_affinity_hits,
+                "overload_spills": self.overload_spills,
+                "routing_reasons": dict(self._routing_reasons),
+                "spill_reasons": dict(self._spill_reasons),
                 "completion_tok_per_s": tok_s,
                 "ttft_p50_ms": _percentile(self._ttft_ms, 50),
                 "ttft_p95_ms": _percentile(self._ttft_ms, 95),
@@ -664,6 +677,9 @@ class MetricsCollector:
             f"kestrel_ttft_p50_ms {snap['ttft_p50_ms']}",
             "# HELP kestrel_worker_restarts_total Watchdog worker crash restarts",
             "# TYPE kestrel_worker_restarts_total counter",
+            "# HELP kestrel_overload_spills_total Requests spilled by bounded-spillover guards",
+            "# TYPE kestrel_overload_spills_total counter",
+            f"kestrel_overload_spills_total {snap['overload_spills']}",
             f"kestrel_worker_restarts_total {snap['worker_restarts']}",
         ]
         for w in workers or ():
@@ -1209,6 +1225,10 @@ class MultiGpuGateway:
                         self.send_header("Cache-Control", "no-cache")
                         self.send_header("Connection", "close")
                         self.send_header("X-Kestrel-Worker", worker.worker_id)
+                        if route_info.get("reason"):
+                            self.send_header("X-Kestrel-Route-Reason", str(route_info["reason"]))
+                        if route_info.get("spill_reason"):
+                            self.send_header("X-Kestrel-Spill-Reason", str(route_info["spill_reason"]))
                         self.end_headers()
                         while True:
                             line = resp.readline()
@@ -1239,6 +1259,10 @@ class MultiGpuGateway:
                         self.send_header("Content-Type", resp.getheader("Content-Type") or "application/json")
                         self.send_header("Content-Length", str(len(raw)))
                         self.send_header("X-Kestrel-Worker", worker.worker_id)
+                        if route_info.get("reason"):
+                            self.send_header("X-Kestrel-Route-Reason", str(route_info["reason"]))
+                        if route_info.get("spill_reason"):
+                            self.send_header("X-Kestrel-Spill-Reason", str(route_info["spill_reason"]))
                         self.send_header("Connection", "close")
                         self.end_headers()
                         self.wfile.write(raw)
@@ -1264,6 +1288,7 @@ class MultiGpuGateway:
                         completion_tokens=comp_t,
                         cached_tokens=cached_t,
                         routing_reason=route_info.get("reason", ""),
+                        spill_reason=route_info.get("spill_reason"),
                     )
 
             def _handle_anthropic_messages(self, payload: dict[str, Any]) -> None:
@@ -1594,6 +1619,7 @@ class MultiGpuGateway:
                         completion_tokens=comp_t,
                         cached_tokens=cached_t,
                         routing_reason=route_info.get("reason", ""),
+                        spill_reason=route_info.get("spill_reason"),
                     )
 
         return GatewayHandler
