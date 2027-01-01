@@ -2,18 +2,44 @@
 # OpenKestrel zero-dependency one-line appliance installer (Linux + macOS 14+ Apple Silicon)
 # Requires ONLY an NVIDIA driver on Linux (no host Python, conda, or CUDA toolkit needed).
 # Permanent invariant: Zero Weight Mutation — Kestrel never modifies or re-quantizes weights.
+# Supply-chain safety: zero telemetry; pins immutable v0.3.0 release wheel with SHA-256 verification.
 set -euo pipefail
+
+KESTREL_VERSION="0.3.0"
+KESTREL_RELEASE_TAG="${KESTREL_INSTALL_REF:-v${KESTREL_VERSION}}"
+KESTREL_WHEEL_NAME="openkestrel-${KESTREL_VERSION}-py3-none-any.whl"
+KESTREL_WHEEL_URL="https://github.com/llocuscompany/openkestrel/releases/download/v${KESTREL_VERSION}/${KESTREL_WHEEL_NAME}"
+KESTREL_WHEEL_SHA256="a10ed3e0c50d2db8b329bca2335b68ac319d913e2959a279346afe20f4b41223"
 
 KESTREL_HOME="${KESTREL_HOME:-$HOME/.kestrel}"
 KESTREL_BIN="$KESTREL_HOME/bin"
 KESTREL_VENV="$KESTREL_HOME/venv"
-KESTREL_INSTALL_SOURCE="${KESTREL_INSTALL_SOURCE:-openkestrel}"
+KESTREL_INSTALL_SOURCE="${KESTREL_INSTALL_SOURCE:-}"
 KESTREL_SKIP_ENGINE="${KESTREL_SKIP_ENGINE:-0}"
 LOCAL_BIN="$HOME/.local/bin"
 
 mkdir -p "$KESTREL_BIN" "$LOCAL_BIN"
 
 log() { printf "[kestrel-install] %s\n" "$*"; }
+
+verify_sha256() {
+  local file="$1"
+  local expected="$2"
+  local actual=""
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual="$(sha256sum "$file" | awk '{print $1}')"
+  elif command -v shasum >/dev/null 2>&1; then
+    actual="$(shasum -a 256 "$file" | awk '{print $1}')"
+  else
+    actual="$("$KESTREL_VENV/bin/python" -c "import hashlib, sys; print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())" "$file")"
+  fi
+  if [ "$actual" != "$expected" ]; then
+    log "ERROR: SHA-256 mismatch for $file (expected $expected, got $actual). Aborting." >&2
+    rm -f "$file"
+    exit 1
+  fi
+  log "Verified SHA-256 ($actual) for $(basename "$file")."
+}
 
 # 1. Bootstrap standalone uv into ~/.kestrel/bin/uv (zero host Python required)
 if command -v uv >/dev/null 2>&1; then
@@ -32,15 +58,20 @@ if [ ! -x "$KESTREL_VENV/bin/python" ]; then
   "$UV_BIN" venv --managed-python --python 3.12 "$KESTREL_VENV"
 fi
 
-# 3. Install OpenKestrel CLI into the isolated venv
-log "Installing OpenKestrel from: $KESTREL_INSTALL_SOURCE ..."
-if [ "$KESTREL_INSTALL_SOURCE" = "openkestrel" ]; then
-  if ! "$UV_BIN" pip install --python "$KESTREL_VENV/bin/python" openkestrel 2>/dev/null; then
-    log "PyPI package not yet live; falling back to llocuscompany/openkestrel GitHub source ..."
-    "$UV_BIN" pip install --python "$KESTREL_VENV/bin/python" "git+https://github.com/llocuscompany/openkestrel.git"
-  fi
-else
+# 3. Install OpenKestrel CLI into the isolated venv (pinned release wheel + SHA-256 by default)
+if [ -n "$KESTREL_INSTALL_SOURCE" ]; then
+  log "Installing OpenKestrel from explicit KESTREL_INSTALL_SOURCE: $KESTREL_INSTALL_SOURCE ..."
   "$UV_BIN" pip install --python "$KESTREL_VENV/bin/python" "$KESTREL_INSTALL_SOURCE"
+elif [ "$KESTREL_RELEASE_TAG" = "v${KESTREL_VERSION}" ]; then
+  TMP_WHL="$(mktemp -d)/${KESTREL_WHEEL_NAME}"
+  log "Downloading pinned OpenKestrel v${KESTREL_VERSION} wheel from GitHub Releases ..."
+  curl -fsSL "$KESTREL_WHEEL_URL" -o "$TMP_WHL"
+  verify_sha256 "$TMP_WHL" "$KESTREL_WHEEL_SHA256"
+  "$UV_BIN" pip install --python "$KESTREL_VENV/bin/python" "$TMP_WHL"
+  rm -rf "$(dirname "$TMP_WHL")"
+else
+  log "Installing OpenKestrel from pinned ref: $KESTREL_RELEASE_TAG ..."
+  "$UV_BIN" pip install --python "$KESTREL_VENV/bin/python" "git+https://github.com/llocuscompany/openkestrel.git@${KESTREL_RELEASE_TAG}"
 fi
 
 ln -sf "$KESTREL_VENV/bin/kestrel" "$KESTREL_BIN/kestrel"
@@ -57,7 +88,6 @@ elif [ "$OS_NAME" = "Linux" ] && command -v nvidia-smi >/dev/null 2>&1; then
   DRIVER_MAJOR="${DRIVER_VER%%.*}"
   GPU_NAME="$(nvidia-smi --query-gpu=name --format=csv,noheader | head -n 1)"
   log "Detected GPU: $GPU_NAME | NVIDIA Driver: $DRIVER_VER"
-
 
   # Bare Linux containers often lack gcc/libc6-dev needed by Triton's runtime C launcher.
   # Install ziglang into the isolated venv (zero root/apt required) and expose ~/.kestrel/bin/cc.
