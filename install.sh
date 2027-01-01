@@ -1,9 +1,9 @@
-#!/usr/bin/env bash
+#!/usr/bin/env sh
 # OpenKestrel zero-dependency one-line appliance installer (Linux + macOS 14+ Apple Silicon)
 # Requires ONLY an NVIDIA driver on Linux (no host Python, conda, or CUDA toolkit needed).
 # Permanent invariant: Zero Weight Mutation — Kestrel never modifies or re-quantizes weights.
 # Supply-chain safety: zero telemetry; pins immutable v0.3.0 release wheel with SHA-256 verification.
-set -euo pipefail
+set -eu
 
 KESTREL_VERSION="0.3.0"
 KESTREL_RELEASE_TAG="${KESTREL_INSTALL_REF:-v${KESTREL_VERSION}}"
@@ -23,22 +23,22 @@ mkdir -p "$KESTREL_BIN" "$LOCAL_BIN"
 log() { printf "[kestrel-install] %s\n" "$*"; }
 
 verify_sha256() {
-  local file="$1"
-  local expected="$2"
-  local actual=""
+  _file="$1"
+  _expected="$2"
+  _actual=""
   if command -v sha256sum >/dev/null 2>&1; then
-    actual="$(sha256sum "$file" | awk '{print $1}')"
+    _actual="$(sha256sum "$_file" | awk '{print $1}')"
   elif command -v shasum >/dev/null 2>&1; then
-    actual="$(shasum -a 256 "$file" | awk '{print $1}')"
+    _actual="$(shasum -a 256 "$_file" | awk '{print $1}')"
   else
-    actual="$("$KESTREL_VENV/bin/python" -c "import hashlib, sys; print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())" "$file")"
+    _actual="$("$KESTREL_VENV/bin/python" -c "import hashlib, sys; print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())" "$_file")"
   fi
-  if [ "$actual" != "$expected" ]; then
-    log "ERROR: SHA-256 mismatch for $file (expected $expected, got $actual). Aborting." >&2
-    rm -f "$file"
+  if [ "$_actual" != "$_expected" ]; then
+    log "ERROR: SHA-256 mismatch for $_file (expected $_expected, got $_actual). Aborting." >&2
+    rm -f "$_file"
     exit 1
   fi
-  log "Verified SHA-256 ($actual) for $(basename "$file")."
+  log "Verified SHA-256 ($_actual) for $(basename "$_file")."
 }
 
 # 1. Bootstrap standalone uv into ~/.kestrel/bin/uv (zero host Python required)
