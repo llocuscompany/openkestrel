@@ -208,7 +208,11 @@ def standard(
     return timing, task, typed
 
 
-def certificates(report: dict[str, Any], typed: Sequence[str]) -> dict[str, dict[str, Any] | None]:
+def certificates(
+    report: dict[str, Any],
+    typed: Sequence[str],
+    min_tasks: int = certificate.MIN_TASKS,
+) -> dict[str, dict[str, Any] | None]:
     by = {r["name"]: r for r in report["results"]}
     reference, winner = report["results"][0], by[report["winner"]]
     pairs = [
@@ -227,7 +231,11 @@ def certificates(report: dict[str, Any], typed: Sequence[str]) -> dict[str, dict
             done = result.get("correct", "")
             return {i: int(done[i]) for i, k in enumerate(typed) if k == t and i < len(done)}
 
-        out[t] = certificate.certify(_scores(reference), _scores(swap), _scores(winner)) if swap else None
+        out[t] = (
+            certificate.certify(_scores(reference), _scores(swap), _scores(winner), min_tasks=min_tasks)
+            if swap
+            else None
+        )
     return out
 
 
@@ -299,16 +307,77 @@ _run: dict[str, Any] = {
     "best": 0.0,
     "first": None,
     "phase": "",
+    "step": None,
+    "total": None,
+    "detail": "",
+    "eta_s": None,
+    "started_at": 0.0,
     "open": False,
 }
 
 
+def _fmt_elapsed(seconds: float) -> str:
+    s = max(0, int(round(seconds)))
+    if s < 60:
+        return f"{s}s"
+    if s < 3600:
+        return f"{s // 60}m{s % 60:02d}s"
+    return f"{s // 3600}h{(s % 3600) // 60:02d}m{s % 60:02d}s"
+
+
 def _reset_progress(details: bool) -> None:
-    _run.update(details=details, tried=0, best=0.0, first=None, phase="", open=False)
+    _run.update(
+        details=details,
+        tried=0,
+        best=0.0,
+        first=None,
+        phase="",
+        step=None,
+        total=None,
+        detail="",
+        eta_s=None,
+        started_at=time.monotonic(),
+        open=False,
+    )
+
+
+def _format_progress_line() -> str:
+    if not _run["started_at"]:
+        _run["started_at"] = time.monotonic()
+    elapsed = _fmt_elapsed(time.monotonic() - _run["started_at"])
+    phase = _run["phase"]
+    step = _run.get("step")
+    total = _run.get("total")
+    detail = _run.get("detail") or ""
+    eta_s = _run.get("eta_s")
+
+    bracket_parts: list[str] = []
+    if step is not None and total:
+        bracket_parts.append(f"{step}/{total}")
+    elif step is not None:
+        bracket_parts.append(str(step))
+    if detail:
+        bracket_parts.append(detail)
+
+    if bracket_parts:
+        head = f"{phase} [{': '.join(bracket_parts)}]"
+    elif _run["tried"]:
+        head = f"{phase}: {_run['tried']} tried"
+    else:
+        head = phase
+
+    parts = [head, elapsed]
+    if eta_s is not None and eta_s >= 1:
+        parts.append(f"~{_fmt_elapsed(eta_s)} left")
+    elif _run["first"]:
+        parts.append(f"best {_run['best'] / _run['first'][0]:.2f}x")
+    return "  " + " · ".join(parts)
 
 
 def _progress(event: dict[str, Any]) -> None:
     live, details, ev_kind = sys.stderr.isatty(), _run["details"], event.get("event")
+    if not _run["started_at"]:
+        _run["started_at"] = time.monotonic()
 
     def say(line: str, status: bool = False) -> None:
         print(
@@ -319,6 +388,7 @@ def _progress(event: dict[str, Any]) -> None:
         )
         _run["open"] = status and live
 
+    state_changed = False
     if ev_kind == "measurement":
         _run["tried"] += 1
         rate = event.get("tokens_per_second")
@@ -349,26 +419,37 @@ def _progress(event: dict[str, Any]) -> None:
             say(f"  {'... ' if ev_kind == 'status' else ''}{event['stage']}", status=ev_kind == "status")
             return
         phase = event.get("phase") or (
-            "timing settings" if "candidate" in event else PHASES.get(event["stage"], "preparing")
+            "timing settings" if "candidate" in event else PHASES.get(event.get("stage", ""), "preparing")
         )
-        if phase == _run["phase"] and not live:
+        prev_key = (_run["phase"], _run["step"], _run["total"], _run["detail"])
+        if phase != _run["phase"]:
+            _run["phase"] = phase
+            _run["step"] = None
+            _run["total"] = None
+            _run["detail"] = ""
+            _run["eta_s"] = None
+        if "step" in event:
+            _run["step"] = event["step"]
+        if "total" in event:
+            _run["total"] = event["total"]
+        if "detail" in event:
+            _run["detail"] = event["detail"] or ""
+        if "eta_s" in event:
+            _run["eta_s"] = event["eta_s"]
+        new_key = (_run["phase"], _run["step"], _run["total"], _run["detail"])
+        state_changed = new_key != prev_key
+        if not state_changed and not live:
             return
-        _run["phase"] = phase
     elif ev_kind == "warning":
         say(f"  warning: {event['message']}")
         return
     else:
         return
     if not details and _run["phase"]:
-        best = (
-            f", best so far {_run['best'] / _run['first'][0]:.2f}x {_run['first'][1]}"
-            if _run["first"]
-            else ""
-        )
-        line = f"  {_run['phase']}: {_run['tried']} tried{best}"
+        line = _format_progress_line()
         if live:
             say(line, status=True)
-        elif ev_kind != "measurement":
+        elif ev_kind != "measurement" and state_changed:
             say(line)
 
 
@@ -963,6 +1044,8 @@ def screen(
             f"  Fastest  {local.described(report['fastest_failed'])} was faster but changed answers a stock "
             "kernel swap kept: the winner is the fastest that passed"
         )
+    if report.get("budget_stopped"):
+        lines.append("  Budget   stopped early after reaching --max-minutes; remaining checks were skipped")
     if report.get("power"):
         lines.append(
             f"  Power    measured {', '.join(report['power'])}: at full power the numbers, and the winner, can differ"
@@ -1083,9 +1166,13 @@ def run_asap(args: argparse.Namespace) -> int:
         with Path(traffic).open(encoding="utf-8") as fh:
             records = imported(fh)
 
+    is_quick = bool(getattr(args, "quick", False))
+    is_thorough = bool(getattr(args, "thorough", False)) and not is_quick
     if ollama:
-        timing = records[: 2 if args.quick else 4] or standard(list(TYPES), 2 if args.quick else 4, 0, 512)[0]
-        _, task, _ = standard(["long"], 0, 200, 96, ask=TERSE)
+        n_prompts = 2 if is_quick else 4
+        n_tasks = 16 if is_quick else (200 if is_thorough else 40)
+        timing = records[:n_prompts] or standard(list(TYPES), n_prompts, 0, 512)[0]
+        _, task, _ = standard(["long"], 0, n_tasks, 96, ask=TERSE)
         task = [{**t, "prefix": "The answer is \\boxed{"} for t in task]
         typed = ["lookup"] * len(task)
         config: dict[str, Any] = {
@@ -1097,6 +1184,9 @@ def run_asap(args: argparse.Namespace) -> int:
             "task": str(args.work / "task.jsonl"),
             "new_tokens": 64,
             "task_tokens": 16,
+            "quick": is_quick,
+            "thorough": is_thorough,
+            "max_minutes": getattr(args, "max_minutes", None),
             "ollama": ollama,
         }
     else:
@@ -1157,11 +1247,23 @@ def run_asap(args: argparse.Namespace) -> int:
     if not ollama and config.get("frontier_hint"):
         print(f"Note: {config['frontier_hint']['message']}")
 
+    if ollama:
+        mode_name = "quick" if is_quick else ("thorough" if is_thorough else "standard")
+        est_candidates = local.estimate_candidates(ollama)
+        budget = config.get("max_minutes")
+        budget_note = f", max {float(budget):g} min" if budget is not None else ""
+        face_note = ", no head-to-head" if is_quick else ""
+        print(
+            f"Ollama search ({mode_name}): ~{est_candidates} settings, "
+            f"{len(timing)} timing prompts, {len(task)} accuracy tasks{face_note}{budget_note}."
+        )
+
     power = energy.power_issues()
     report = local.search(config, _progress) if ollama else _search_server(config, _progress)
     _settle()
     report["power"] = list(dict.fromkeys(power + energy.power_issues()))
-    certs = certificates(report, typed)
+    min_cert_tasks = min(certificate.MIN_TASKS, len(task)) if ollama else certificate.MIN_TASKS
+    certs = certificates(report, typed, min_tasks=min_cert_tasks)
     report["certificates"] = certs
     write_json(args.work / "report.json", report)
     print(screen(report, certs, found, model, traffic, args.work))

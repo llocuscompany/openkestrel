@@ -574,7 +574,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Traffic source: 'standard', 'record' (15 min proxy), or path to a JSONL capture",
     )
-    p_asap.add_argument("--quick", action="store_true", help="Shorter timing pass for a fast check")
+    p_asap.add_argument("--quick", action="store_true", help="Fast check (2 timing prompts, 16 accuracy tasks, skips head-to-head)")
+    p_asap.add_argument("--thorough", action="store_true", help="Full 200-task statistical accuracy certification (default Ollama mode uses 40 tasks)")
     p_asap.add_argument("--explain", action="store_true", help="Print the planned public search without running")
     p_asap.add_argument("--details", action="store_true", help="Stream detailed benchmark progress")
     p_asap.add_argument("--work", type=Path, default=Path(".kestrel/asap"), help="Working directory for artifacts")
