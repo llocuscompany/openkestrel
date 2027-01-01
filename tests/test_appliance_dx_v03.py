@@ -516,7 +516,7 @@ class TestApplianceCLISubcommands(unittest.TestCase):
             rc, out = self._run_cli(["doctor", "--json"], home)
             self.assertEqual(rc, 0)
             doc = json.loads(out)
-            self.assertEqual(doc["openkestrel_version"], "0.3.0")
+            self.assertEqual(doc["openkestrel_version"], "0.3.1")
             self.assertIn("zero_weight_mutation", doc["weight_mutation_policy"])
 
             rc, out = self._run_cli(["recommend", "--json"], home)

@@ -1,4 +1,4 @@
-# OpenKestrel (`v0.3.0`)
+# OpenKestrel (`v0.3.1`)
 
 **Open-source (Apache-2.0) zero-dependency LLM serving appliance, prefix-aware multi-model OpenAI + Anthropic gateway (`PASTree`), and statistical swap-control certification toolkit.**
 
@@ -10,17 +10,17 @@
 
 ## One-Line Appliance Install (Zero Host Python / Conda / CUDA Toolkit Needed)
 
-**Linux / macOS (Apple Silicon) — pinned `v0.3.0` release with SHA-256 verification:**
+**Linux / macOS (Apple Silicon) — pinned `v0.3.1` release with SHA-256 verification:**
 ```bash
-curl -fsSL https://raw.githubusercontent.com/llocuscompany/openkestrel/v0.3.0/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/llocuscompany/openkestrel/v0.3.1/install.sh | sh
 ```
 
 **Windows (PowerShell):**
 ```powershell
-irm https://raw.githubusercontent.com/llocuscompany/openkestrel/v0.3.0/install.ps1 | iex
+irm https://raw.githubusercontent.com/llocuscompany/openkestrel/v0.3.1/install.ps1 | iex
 ```
 
-`install.sh` bootstraps standalone `uv` + an isolated Python 3.12 runtime under `~/.kestrel/`, downloads the pinned `v0.3.0` wheel from GitHub Releases and verifies its SHA-256 checksum before installing (never pulling floating `main` unless you explicitly override `KESTREL_INSTALL_REF`), detects your NVIDIA driver (`>= 580` CUDA 13 auto wheels, `535–579` pinned CUDA 12.9 `vllm==0.32.0`, `< 535` upgrade warning + `llama.cpp` fallback), collects zero telemetry, and runs `kestrel doctor`.
+`install.sh` bootstraps standalone `uv` + an isolated Python 3.12 runtime under `~/.kestrel/`, downloads the pinned `v0.3.1` wheel from GitHub Releases and verifies its SHA-256 checksum before installing (never pulling floating `main` unless you explicitly override `KESTREL_INSTALL_REF`), detects your NVIDIA driver (`>= 580` CUDA 13 auto wheels, `535–579` pinned CUDA 12.9 `vllm==0.32.0`, `< 535` upgrade warning + `llama.cpp` fallback), collects zero telemetry, and runs `kestrel doctor`.
 
 ---
 

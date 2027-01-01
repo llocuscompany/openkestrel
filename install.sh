@@ -2,14 +2,14 @@
 # OpenKestrel zero-dependency one-line appliance installer (Linux + macOS 14+ Apple Silicon)
 # Requires ONLY an NVIDIA driver on Linux (no host Python, conda, or CUDA toolkit needed).
 # Permanent invariant: Zero Weight Mutation — Kestrel never modifies or re-quantizes weights.
-# Supply-chain safety: zero telemetry; pins immutable v0.3.0 release wheel with SHA-256 verification.
+# Supply-chain safety: zero telemetry; pins immutable v0.3.1 release wheel with SHA-256 verification.
 set -eu
 
-KESTREL_VERSION="0.3.0"
+KESTREL_VERSION="0.3.1"
 KESTREL_RELEASE_TAG="${KESTREL_INSTALL_REF:-v${KESTREL_VERSION}}"
 KESTREL_WHEEL_NAME="openkestrel-${KESTREL_VERSION}-py3-none-any.whl"
 KESTREL_WHEEL_URL="https://github.com/llocuscompany/openkestrel/releases/download/v${KESTREL_VERSION}/${KESTREL_WHEEL_NAME}"
-KESTREL_WHEEL_SHA256="a10ed3e0c50d2db8b329bca2335b68ac319d913e2959a279346afe20f4b41223"
+KESTREL_WHEEL_SHA256="60aae1cd636083cbf53ace8b92dff2a62ddce374027b5f67d8ed0d8ff8daf495"
 
 KESTREL_HOME="${KESTREL_HOME:-$HOME/.kestrel}"
 KESTREL_BIN="$KESTREL_HOME/bin"

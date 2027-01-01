@@ -1,13 +1,13 @@
 # OpenKestrel zero-dependency Windows / WSL2 appliance installer
 # Requires no host Python or conda; bootstraps standalone uv + managed Python under $HOME\.kestrel
-# Supply-chain safety: zero telemetry; pins immutable v0.3.0 release wheel with SHA-256 verification.
+# Supply-chain safety: zero telemetry; pins immutable v0.3.1 release wheel with SHA-256 verification.
 $ErrorActionPreference = "Stop"
 
-$KestrelVersion    = "0.3.0"
+$KestrelVersion    = "0.3.1"
 $KestrelRef        = if ($env:KESTREL_INSTALL_REF) { $env:KESTREL_INSTALL_REF } else { "v$KestrelVersion" }
 $KestrelWheelName  = "openkestrel-$KestrelVersion-py3-none-any.whl"
 $KestrelWheelUrl   = "https://github.com/llocuscompany/openkestrel/releases/download/v$KestrelVersion/$KestrelWheelName"
-$KestrelWheelSha   = "a10ed3e0c50d2db8b329bca2335b68ac319d913e2959a279346afe20f4b41223"
+$KestrelWheelSha   = "60aae1cd636083cbf53ace8b92dff2a62ddce374027b5f67d8ed0d8ff8daf495"
 
 $KestrelHome = if ($env:KESTREL_HOME) { $env:KESTREL_HOME } else { Join-Path $HOME ".kestrel" }
 $KestrelBin  = Join-Path $KestrelHome "bin"

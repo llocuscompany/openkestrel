@@ -120,7 +120,7 @@ def ensure_llama_server(home: Path | None = None) -> Path:
     arch = platform.machine().lower()
     req = urllib.request.Request(
         "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10",
-        headers={"Accept": "application/vnd.github+json", "User-Agent": "openkestrel/0.3.0"},
+        headers={"Accept": "application/vnd.github+json", "User-Agent": "openkestrel/0.3.1"},
     )
     with urllib.request.urlopen(req, timeout=20) as resp:
         rels = json.loads(resp.read().decode("utf-8"))
